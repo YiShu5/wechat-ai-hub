@@ -1,0 +1,27 @@
+# secrets & local keys (NEVER commit)
+.env
+.env.*
+keys.json
+*.key
+*.pem
+
+# WeChat databases & snapshots
+*.db
+*.db-wal
+*.db-shm
+snapshots/
+tmp/
+tickets/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / Frontend
+node_modules/
+dist/
+
+# macOS
+.DS_Store
