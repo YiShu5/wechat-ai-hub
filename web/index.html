@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#172a23">
+  <meta name="description" content="在一个工作台查看微信会话、回复消息和处理 AI 交班汇报。">
+  <title>微信协作台 · WeChat Hub</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/mark.svg">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="appbar">
+    <div class="brand">
+      <svg class="brand-symbol" aria-hidden="true" viewBox="0 0 40 40" fill="none">
+        <path fill="#5CE39A" d="M2.2 16.4C2.2 9.7 8.3 5 15.7 5c7.5 0 13.5 4.7 13.5 11.4 0 6.5-6 11.5-13.5 11.5-1.6 0-3.2-.3-4.6-.7L4.5 30l1.4-6.1a10.5 10.5 0 0 1-3.7-7.5Z"/>
+        <path fill="#B8FFD4" stroke="#172A23" stroke-width="2" d="M15 24c0-5.5 5.3-9.8 11.6-9.8s11.5 4.3 11.5 9.8c0 2.7-1.2 5-3.5 6.9l1.1 4.8-5.3-2.4a15 15 0 0 1-3.8.5C20.3 33.8 15 29.5 15 24Z"/>
+        <g fill="#19392A"><circle cx="11" cy="15" r="1.5"/><circle cx="19" cy="15" r="1.5"/><circle cx="23.1" cy="23.3" r="1.25"/><circle cx="29.4" cy="23.3" r="1.25"/></g>
+      </svg>
+      <span>微信协作台</span>
+    </div>
+    <nav class="switcher" aria-label="工作区">
+      <button type="button" data-tab="agent"><span data-icon="spark"></span>Agent</button>
+      <button type="button" data-tab="wechat" aria-pressed="true"><span data-icon="chats"></span>微信</button>
+    </nav>
+    <div class="presence"><span class="local"><i></i>本地模拟</span><span class="profile"><img src="./assets/self.jpg" alt="我的头像"></span></div>
+  </header>
+  <main id="workspace" class="workspace" data-tab="wechat" data-mobile="list">
+    <aside class="sidebar" aria-label="微信会话">
+      <div class="side-controls">
+        <div class="side-title">
+          <h1>会话<span id="total"></span></h1>
+          <label class="account-picker"><span data-icon="account"></span><span id="account-label">全部账号</span><span data-icon="down"></span><select id="accounts" aria-label="筛选微信账号"></select></label>
+        </div>
+        <div class="searchbox"><span data-icon="search"></span><input id="search" type="search" autocomplete="off" placeholder="搜索会话" aria-label="搜索会话"><kbd id="shortcut">⌘ K</kbd></div>
+        <div class="filters" aria-label="筛选会话">
+          <button data-filter="all" aria-pressed="true">全部</button>
+          <button data-filter="unread">未读<span id="unread-count"></span></button>
+          <button data-filter="ai"><span class="ai-dot"></span>AI 跟进</button>
+        </div>
+      </div>
+      <div id="conversations" class="conversations" aria-label="会话列表"></div>
+      <button id="agent-summary" class="agent-summary" type="button">
+        <span class="agent-icon" data-icon="spark"></span>
+        <span class="summary-text"><strong>Agent 助手</strong><small id="managed-count"></small></span>
+        <span data-icon="right"></span>
+      </button>
+    </aside>
+    <section id="chat" class="chat" aria-label="聊天区">
+      <header class="chat-head">
+        <button class="icon-button back" type="button" aria-label="返回会话列表"><span data-icon="back"></span></button>
+        <div class="chat-identity">
+          <div class="chat-title"><h2 id="chat-name"></h2><span id="chat-account"></span></div>
+          <div id="chat-info" class="chat-info"></div>
+        </div>
+        <div class="handoff" role="group" aria-label="转交 AI">
+          <span class="handoff-label"><span data-icon="spark"></span>转交 AI</span>
+          <div class="handoff-options"><button data-managed="true" title="将此会话交给 AI 跟进">发1</button><button data-managed="false" title="由我接手此会话">不发1</button></div>
+        </div>
+      </header>
+      <div id="thread" class="thread" role="region" aria-label="聊天记录" tabindex="0"></div>
+      <form id="composer" class="composer">
+        <div class="composer-box">
+          <textarea id="draft" rows="1" placeholder="输入消息…" aria-label="输入消息"></textarea>
+          <div class="composer-tools">
+            <div class="tool-group">
+              <button type="button" class="icon-button" data-pop="emoji" aria-haspopup="true" aria-expanded="false" aria-label="表情" title="表情"><span data-icon="smile"></span></button>
+              <button type="button" class="icon-button" data-pop="quick" aria-haspopup="true" aria-expanded="false" aria-label="快捷回复" title="快捷回复"><span data-icon="reply"></span></button>
+            </div>
+            <div class="send-controls"><span class="key-tip">Enter 发送</span><button id="send" class="send" type="submit">发送<span data-icon="send"></span></button></div>
+          </div>
+          <div id="tool-popover" class="tool-popover" hidden></div>
+        </div>
+      </form>
+    </section>
+    <section id="reports" class="reports" aria-label="Agent 交班汇报" hidden></section>
+  </main>
+  <dialog id="viewer" class="viewer"><div><button class="viewer-close" type="button" aria-label="关闭图片"><span data-icon="close"></span></button><img id="full-photo" alt=""><p id="photo-caption"></p></div></dialog>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
