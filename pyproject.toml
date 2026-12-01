@@ -1,0 +1,9 @@
+[project]
+name = "wechat-ai-hub"
+version = "0.1.0"
+description = "WeChat 4.x local read-only snapshot reader + AI hub"
+requires-python = ">=3.11"
+dependencies = [
+    "sqlcipher3>=0.6.5",
+    "zstandard>=0.25.0",
+]
