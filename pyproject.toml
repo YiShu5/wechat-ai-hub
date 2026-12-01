@@ -4,6 +4,13 @@ version = "0.1.0"
 description = "WeChat 4.x local read-only snapshot reader + AI hub"
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi>=0.165.0",
     "sqlcipher3>=0.6.5",
+    "uvicorn>=0.55.0",
     "zstandard>=0.25.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
 ]

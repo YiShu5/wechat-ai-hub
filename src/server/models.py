@@ -1,0 +1,91 @@
+"""HTTP 接口的数据格式，时间戳沿用 Reader 的秒，version 使用毫秒。"""
+
+from dataclasses import dataclass
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, StringConstraints
+
+from src.reader import SessionSummary
+
+Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Content = Annotated[str, Field(pattern=r"\S")]
+HandoffMode = Literal["send1", "no_send1"]
+
+
+class SendRequest(BaseModel):
+    talker: Identifier
+    content: Content
+    cid: Identifier
+
+
+class HandoffRequest(BaseModel):
+    talker: Identifier
+    mode: HandoffMode
+
+
+class MockRequest(BaseModel):
+    talker: Identifier = "filehelper"
+    content: Content = "刚确认好了，明天九点在西门碰面。"
+
+
+@dataclass(frozen=True)
+class Session(SessionSummary):
+    ai_following: bool
+    handoff_mode: HandoffMode | None
+
+
+class Ticket(BaseModel):
+    ticket_id: int
+    talker: str
+    content: str
+    cid: str
+    status: Literal["queued"]
+    timestamp: int
+
+
+class Message(BaseModel):
+    talker: str
+    sender: str
+    sender_name: str
+    content: str
+    timestamp: int
+    is_from_me: bool
+    msg_type: int
+    local_id: int | None = None
+    server_id: int | None = None
+    source_db: str | None = None
+    cid: str | None = None
+    ticket_id: int | None = None
+    status: Literal["recorded", "queued"] = "recorded"
+
+
+class PollResult(BaseModel):
+    version: int
+    changed: bool
+
+
+class SessionsResult(BaseModel):
+    version: int
+    mode: Literal["mock", "live"]
+    sessions: list[Session]
+
+
+class MessagesResult(BaseModel):
+    version: int
+    messages: list[Message]
+
+
+class SendResult(BaseModel):
+    version: int
+    ticket: Ticket
+
+
+class HandoffResult(BaseModel):
+    version: int
+    ai_following: bool
+    handoff_mode: HandoffMode
+
+
+class MockResult(BaseModel):
+    version: int
+    message: Message
