@@ -7,12 +7,17 @@ from contextlib import asynccontextmanager, closing
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Annotated
+from weakref import WeakValueDictionary
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from src.reader import WeChatReader
+from src.agent.gate import SendingGate
+from src.agent.handoff import HandoffAgent
+from src.agent.model import Model, model_from_env
+from src.agent.reporter import Reporter
+from src.reader import SessionSummary, WeChatReader
 from src.server.models import (
     HandoffRequest,
     HandoffResult,
@@ -22,6 +27,7 @@ from src.server.models import (
     MockRequest,
     MockResult,
     PollResult,
+    ReportsResult,
     SendRequest,
     SendResult,
     Session,
@@ -62,7 +68,12 @@ class Hub:
     source: MockSource | WeChatReader
     store: Store
     clock: VersionClock
-    writes: asyncio.Lock = field(default_factory=asyncio.Lock)
+    agent: HandoffAgent
+    writes: WeakValueDictionary[str, asyncio.Lock] = field(default_factory=WeakValueDictionary)
+
+    def write_lock(self, talker: str) -> asyncio.Lock:
+        # 只有同一会话的 HTTP 操作需要排序，读取其他群的交接快照不阻塞主人接手。
+        return self.writes.setdefault(talker, asyncio.Lock())
 
 
 def create_app(
@@ -70,6 +81,9 @@ def create_app(
     keys_path: Path = PROJECT_ROOT / "keys.json",
     db_storage_dir: Path | None = None,
     tickets_dir: Path = PROJECT_ROOT / "tickets",
+    archive_dir: Path | None = None,
+    sending_gate: SendingGate | None = None,
+    agent_model: Model | None = None,
     poll_timeout: float = 25.0,
 ) -> FastAPI:
     if not 0 < poll_timeout <= 25:
@@ -80,35 +94,63 @@ def create_app(
     async def lifespan(app: FastAPI):
         nonlocal hub
         clock = VersionClock()
-        with open_source(Path(keys_path), db_storage_dir, clock.bump) as source:
+        agent = None
+
+        def on_source_change() -> None:
+            clock.bump()
+            if agent is not None:
+                agent.notify()
+
+        with open_source(Path(keys_path), db_storage_dir, on_source_change) as source:
             path: str | Path = ":memory:"
+            account = "mock"
             if isinstance(source, WeChatReader):
                 account_path = str(source.db_storage_dir.resolve())
                 account = hashlib.sha256(account_path.encode()).hexdigest()
                 path = tickets_dir / f"{account}.db"
             with closing(Store(path)) as store:
-                hub = Hub(source, store, clock)
-                yield
+                reporter = Reporter((archive_dir or tickets_dir / "archives") / account)
+                agent = HandoffAgent(
+                    source, store, agent_model or model_from_env(), sending_gate or SendingGate.from_env(),
+                    reporter, clock.bump, source.record_self if isinstance(source, MockSource) else None,
+                )
+                hub = Hub(source, store, clock, agent)
+                agent.start()
+                try:
+                    yield
+                finally:
+                    await agent.close()
 
     app = FastAPI(title="WeChat AI Hub", lifespan=lifespan)
 
     @app.get("/api/sessions")
-    async def sessions(limit: PageSize = 50) -> SessionsResult:
+    async def sessions(limit: PageSize = 50, talker: Identifier | None = None) -> SessionsResult:
         # 快照读取期间可能又收到新消息。用读之前的游标，下一轮 poll 才能发现它。
         version = hub.clock.version
-        rows = await run_in_threadpool(hub.source.get_sessions, limit=limit)
-        following = await run_in_threadpool(hub.store.following)
+        rows = await run_in_threadpool(
+            hub.source.get_sessions, limit=limit, talkers=[talker] if talker else None
+        )
+        following = hub.store.following()
+
+        def session(row: SessionSummary) -> Session:
+            return Session(**asdict(row), ai_following=row.username in following,
+                           handoff_mode=following.get(row.username))
+
+        recent = [session(row) for row in rows]
+        managed = [row for row in recent if row.ai_following]
+        missing = list(following.keys() - {row.username for row in managed})
+        if missing:
+            older = await run_in_threadpool(hub.source.get_sessions, limit=len(missing), talkers=missing)
+            managed.extend(session(row) for row in older)
+            # 微信会话即使被移出列表，主人仍能从 Agent 页收回托管权。
+            for username in set(missing) - {row.username for row in older}:
+                managed.append(session(SessionSummary(
+                    username, username, "", 0, 0, username.endswith("@chatroom")
+                )))
         return SessionsResult(
             version=version,
             mode="mock" if isinstance(hub.source, MockSource) else "live",
-            sessions=[
-                Session(
-                    **asdict(row),
-                    ai_following=row.username in following,
-                    handoff_mode=following.get(row.username),
-                )
-                for row in rows
-            ],
+            sessions=recent, following_sessions=managed,
         )
 
     @app.get("/api/messages")
@@ -143,35 +185,42 @@ def create_app(
     @app.post("/api/send")
     async def send(body: SendRequest) -> SendResult:
         # 将提交与通知排在一起，确保并发重试拿到同一张工单和已更新的版本。
-        async with hub.writes:
+        async with hub.write_lock(body.talker):
             try:
-                ticket, created = await run_in_threadpool(
-                    hub.store.enqueue, body.talker, body.content, body.cid
-                )
+                ticket = hub.agent.submit_manual(body.talker, body.content, body.cid)
             except CidConflict as exc:
                 raise HTTPException(409, str(exc)) from exc
-            if created:
-                hub.clock.bump()
             return SendResult(version=hub.clock.version, ticket=ticket)
 
     @app.post("/api/handoff")
     async def handoff(body: HandoffRequest) -> HandoffResult:
-        mode = None if body.mode == "manual" else body.mode
-        async with hub.writes:
-            if await run_in_threadpool(hub.store.handoff, body.talker, mode):
-                hub.clock.bump()
+        async with hub.write_lock(body.talker):
+            try:
+                mode = await hub.agent.set_mode(body.talker, body.mode)
+            except KeyError as exc:
+                raise HTTPException(404, "未找到该会话") from exc
             return HandoffResult(
                 version=hub.clock.version, ai_following=mode is not None, handoff_mode=mode
             )
+
+    @app.get("/api/agent/reports")
+    async def reports() -> ReportsResult:
+        version = hub.clock.version
+        return ReportsResult(version=version, reports=await run_in_threadpool(hub.agent.reports))
 
     @app.post("/api/mock/message")
     async def mock_message(body: MockRequest = MockRequest()) -> MockResult:
         if not isinstance(hub.source, MockSource):
             raise HTTPException(404, "模拟来信仅在 Mock 模式下可用")
         try:
-            message = hub.source.receive(body.talker, body.content)
+            append = hub.source.record_self if body.is_from_me else hub.source.receive
+            message = append(body.talker, body.content)
         except KeyError as exc:
             raise HTTPException(404, "未找到该演示会话") from exc
+        run = hub.agent.runs.get(body.talker)
+        if run:
+            hub.agent.notify()
+            await hub.agent.refresh(run)
         hub.clock.bump()
         return MockResult(
             version=hub.clock.version,

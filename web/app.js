@@ -13,13 +13,21 @@ const handoffsPending = new Set();
 const handoffErrors = new Map();
 const state = { tab: 'wechat', selected: null, mobile: 'list', filter: 'all', query: '' };
 let sessions = [];
+let followingSessions = [];
+let detailSession = null;
+let missingSession = false;
 let sourceMode = '';
 let disconnected = false;
 let messages = null;
 let messageError = false;
 let messageRequest = 0;
-const selected = () => sessions.find((chat) => chat.username === state.selected);
-const activeTalker = () => state.tab === 'wechat' && (desktop.matches || state.mobile === 'chat') ? selected()?.username : null;
+let reports = null;
+let reportError = false;
+let reportRequest = 0;
+const listedSession = (id) => sessions.find(chat => chat.username === id) || followingSessions.find(chat => chat.username === id);
+const selected = () => listedSession(state.selected) || detailSession;
+const viewedTalker = () => state.tab === 'wechat' && (desktop.matches || state.mobile === 'chat') ? state.selected : null;
+const activeTalker = () => viewedTalker() && selected()?.username;
 const thread = $('#thread');
 const input = $('#draft');
 const list = $('#conversations');
@@ -41,14 +49,14 @@ if (!/Mac|iPhone|iPad/.test(navigator.userAgent)) $('#shortcut').textContent = '
 
 function renderList() {
   const focusId = list.contains(document.activeElement) ? document.activeElement.dataset.chat : null;
-  const filtered = sessions.filter((chat) =>
+  const collection = state.filter === 'ai' ? followingSessions : sessions;
+  const filtered = collection.filter((chat) =>
     (state.filter !== 'unread' || chat.unread_count > 0) &&
-    (state.filter !== 'ai' || chat.ai_following) &&
     (!state.query || [chatName(chat), chat.username, chat.summary].some((text) => text.toLowerCase().includes(state.query))),
   );
   $('#total').textContent = sourceMode ? sessions.length : '';
   $('#unread-count').textContent = sessions.reduce((n, chat) => n + chat.unread_count, 0) || '';
-  $('#managed-count').textContent = sourceMode ? `正在跟进 ${sessions.filter((chat) => chat.ai_following).length} 个会话` : '';
+  $('#managed-count').textContent = sourceMode ? `正在跟进 ${followingSessions.length} 个会话` : '';
   $$('[data-filter]').forEach((btn) => btn.setAttribute('aria-pressed', btn.dataset.filter === state.filter));
   list.innerHTML = filtered.map((chat) => `
     <button type="button" class="conversation" data-chat="${escape(chat.username)}" aria-current="${chat.username === activeTalker()}">
@@ -83,14 +91,15 @@ function renderChat(jump = false) {
   const chat = selected();
   const nearBottom = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 32;
   const oldTop = thread.scrollTop;
-  const unavailable = Boolean(sourceMode && state.selected && !chat);
-  $('#chat-name').textContent = chat ? chatName(chat) : (unavailable ? '会话暂不可用' : (sourceMode ? '暂无会话' : '微信'));
+  $('#chat-name').textContent = chat ? chatName(chat) : (state.selected ? '会话详情' : (sourceMode ? '暂无会话' : '微信'));
   $('.handoff').hidden = !chat;
   $('#composer').hidden = !chat;
   $('#handoff-feedback').hidden = !chat || !handoffErrors.has(chat.username);
   if (!chat) {
     $('#chat-info').textContent = '';
-    thread.innerHTML = unavailable ? '<p class="load-status">此会话不在最近会话列表中，请重新选择会话。</p>' : '';
+    thread.innerHTML = '';
+    if (messageError) thread.innerHTML = '<p class="load-status">读取会话失败。<button data-reload>重试</button></p>';
+    else if (state.selected) thread.innerHTML = `<p class="load-status">${missingSession ? '未找到这个会话。' : '正在读取会话…'}</p>`;
     return;
   }
   const handoffStatus = handoffsPending.has(chat.username) ? '正在更新…' : '';
@@ -122,12 +131,47 @@ function renderChat(jump = false) {
   thread.scrollTop = jump || nearBottom ? thread.scrollHeight : oldTop;
 }
 
+function reportCardHeader(chat, detail) {
+  const name = chatName(chat);
+  return `<header>${avatar(name, chat.is_group)}<div><b>${escape(name)}</b>${detail}</div><button data-open="${escape(chat.username)}">查看会话 ${icon('right', 13)}</button></header>`;
+}
+
+function reportItems(items, emptyLabel, statuses = null) {
+  const labels = { recorded: '已回库', cancelled: '已取消', queued: '待确认' };
+  const rows = items.map((text, index) => {
+    const label = statuses ? `<span class="reply-state">${labels[statuses[index]] || '已提交工单'}</span>` : '';
+    return `<li>${label}${escape(text)}</li>`;
+  });
+  return rows.length ? `<ul>${rows.join('')}</ul>` : emptyLabel;
+}
+
+function completedReport(report) {
+  const chat = listedSession(report.talker) || { username: report.talker, is_group: report.talker.endsWith('@chatroom') };
+  const date = new Date(report.ended_at * 1000).toLocaleString('zh-CN', {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+  const pending = report.replies.length - report.confirmed_count - report.cancelled_count;
+  return `<article class="report-card">
+    ${reportCardHeader(chat, `<time>${escape(date)}</time>`)}
+    <dl>
+      <div class="report-line decision"><dt>等您定的事</dt><dd>${reportItems(report.decisions, '没有待决定事项。')}</dd></div>
+      <div class="report-line"><dt>回了什么</dt><dd>${reportItems(report.replies, '没有回复入队。', report.reply_statuses || [])}</dd></div>
+      <div class="report-line"><dt>效果</dt><dd>${escape(report.reason)}<br>收到 ${escape(report.incoming_count)} 条来信。AI 提交 ${report.replies.length} 条回复工单，其中已回库确认 ${escape(report.confirmed_count)} 条，已取消 ${escape(report.cancelled_count)} 条，待确认 ${pending} 条。</dd></div>
+    </dl>
+  </article>`;
+}
+
 function renderReports() {
-  const following = sessions.filter((chat) => chat.ai_following);
-  $('#reports').innerHTML = `<header class="report-heading"><span class="agent-icon">${icon('spark', 22)}</span><div><h2>AI 跟进</h2></div></header>
-    <div class="report-feed">${following.map((chat) => `<article class="report-card">
-      <header>${avatar(chatName(chat), chat.is_group)}<div><b>${escape(chatName(chat))}</b><span class="account-tag">${modeLabel(chat.handoff_mode)}</span></div><button data-open="${escape(chat.username)}">查看会话 ${icon('right', 13)}</button></header>
-    </article>`).join('') || `<p class="${sourceMode ? 'empty' : 'load-status'}">${sourceMode ? '暂无 AI 跟进会话' : (disconnected ? '连接失败，正在重试…' : '正在读取会话…')}</p>`}</div>`;
+  const active = followingSessions.map((chat) => `<article class="report-card">
+    ${reportCardHeader(chat, `<span class="account-tag">${modeLabel(chat.handoff_mode)}</span>`)}
+    </article>`).join('');
+  let notice = '';
+  if (reportError) notice = '<p class="load-status" role="status">读取战报失败。<button data-reload-reports>重试</button></p>';
+  else if (reports === null) notice = '<p class="load-status">正在读取交班战报…</p>';
+  else if (!reports.length) notice = '<p class="empty">还没有交班战报</p>';
+  $('#reports .report-feed').innerHTML = `
+    ${active ? `<h3>正在跟进</h3>${active}` : ''}
+    <h3>交班战报</h3>${notice}${(reports || []).map(completedReport).join('')}`;
 }
 
 function syncView(jump = false) {
@@ -170,6 +214,8 @@ function applyRoute() {
   state.mobile = page === 'chat' ? 'chat' : 'list';
   if (changed) {
     state.selected = next;
+    detailSession = null;
+    missingSession = false;
     messages = null;
     messageError = false;
     input.value = drafts.get(state.selected) || '';
@@ -180,12 +226,23 @@ function applyRoute() {
 }
 
 async function loadMessages() {
-  const talker = activeTalker();
+  const talker = viewedTalker();
   if (!talker) return;
   const request = ++messageRequest;
+  const isCurrent = () => request === messageRequest && talker === viewedTalker();
   try {
+    if (!listedSession(talker)) {
+      const detail = await api(`sessions?talker=${encodeURIComponent(talker)}`);
+      if (!isCurrent()) return;
+      detailSession = detail.sessions.find(chat => chat.username === talker) || null;
+      missingSession = !detailSession;
+      messageError = false;
+      reconcileHandoffErrors();
+      renderChat();
+      if (missingSession) return;
+    }
     const snapshot = await api(`messages?talker=${encodeURIComponent(talker)}`);
-    if (request !== messageRequest || talker !== activeTalker()) return;
+    if (!isCurrent()) return;
     messages = snapshot.messages;
     for (const message of messages) {
       if (message.cid) outbox.delete(message.cid);
@@ -197,17 +254,34 @@ async function loadMessages() {
     messageError = false;
     renderChat();
   } catch (error) {
-    if (request !== messageRequest || talker !== activeTalker()) return;
+    if (!isCurrent()) return;
     messageError = true;
     renderChat();
     throw error;
   }
 }
 
+async function loadView() {
+  if (state.tab !== 'agent') return loadMessages();
+  const request = ++reportRequest;
+  try {
+    const snapshot = await api('agent/reports');
+    if (request !== reportRequest || state.tab !== 'agent') return;
+    reports = snapshot.reports;
+    reportError = false;
+  } catch (error) {
+    if (request !== reportRequest || state.tab !== 'agent') return;
+    reportError = true;
+    throw error;
+  } finally {
+    if (request === reportRequest && state.tab === 'agent') renderReports();
+  }
+}
+
 function openRoute() {
   closeTools();
   applyRoute();
-  loadMessages().catch(() => {}); // 聊天区提供重试操作。
+  loadView().catch(() => {}); // 当前页提供重试操作。
 }
 
 function navigate(route) {
@@ -221,6 +295,7 @@ $$('nav [data-tab]').forEach((btn) => btn.addEventListener('click', () => naviga
 $('.back').addEventListener('click', () => navigate('#/wechat'));
 $('#agent-summary').addEventListener('click', () => navigate('#/agent'));
 $('#reports').addEventListener('click', (event) => {
+  if (event.target.closest('[data-reload-reports]')) loadView().catch(() => {});
   const button = event.target.closest('[data-open]');
   if (button) navigate(chatRoute(button.dataset.open));
 });
@@ -329,21 +404,22 @@ document.addEventListener('click', (event) => {
 });
 
 function reconcileHandoffErrors() {
-  for (const chat of sessions) {
-    if (handoffErrors.get(chat.username) === (chat.handoff_mode || 'manual')) {
-      handoffErrors.delete(chat.username);
-    }
+  for (const [id, mode] of handoffErrors) {
+    const chat = listedSession(id) || (detailSession?.username === id ? detailSession : null);
+    if (chat && mode === (chat.handoff_mode || 'manual')) handoffErrors.delete(id);
   }
 }
 
 applyRoute();
 followSessions(async (snapshot) => {
   sessions = snapshot.sessions;
+  followingSessions = snapshot.following_sessions;
+  if (listedSession(state.selected)) detailSession = null;
   reconcileHandoffErrors();
   sourceMode = snapshot.mode;
   disconnected = false;
   applyRoute();
-  await loadMessages();
+  await loadView();
 }, () => {
   disconnected = true;
   syncView();

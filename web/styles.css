@@ -160,17 +160,21 @@ h1, h2, p { margin: 0; }
 .report-heading .agent-icon { width: 40px; height: 40px; }
 .report-heading p { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .report-feed { padding: 24px clamp(19px, 3vw, 50px); }
+.report-feed h3 { max-width: 850px; margin: 0 auto 12px; font-size: 15px; font-weight: 600; }
 .report-card { max-width: 850px; margin: 0 auto 15px; background: #fff; border: 1px solid var(--line); border-radius: 13px; }
 .report-card header { border-bottom: 1px solid #eef1eb; padding: 14px 18px; gap: 10px; }
 .report-card header .avatar { height: 34px; width: 34px; border-radius: 8px; }
 .report-card header > div { display: flex; gap: 7px; align-items: center; min-width: 0; }
 .report-card header b { font-size: 15px; }
+.report-card header time { color: var(--muted); font-size: 11px; }
 .report-card header button { margin-left: auto; gap: 2px; font-size: 12px; color: var(--green); flex: none; }
 .report-card dl { margin: 15px 18px 17px; display: grid; gap: 12px; }
 .report-line { display: grid; grid-template-columns: 94px 1fr; align-items: baseline; gap: 6px; }
 .report-line dt { gap: 6px; font-size: 12px; color: #6e7c70; font-weight: 550; }
 .report-line.decision dt { color: var(--purple); }
-.report-line dd { margin: 0; font-size: 13px; line-height: 1.65; color: #3c493e; }
+.report-line dd { min-width: 0; margin: 0; font-size: 13px; line-height: 1.65; color: #3c493e; overflow-wrap: anywhere; white-space: pre-wrap; }
+.report-line ul { margin: 0; padding-inline-start: 1.3em; }
+.reply-state { color: var(--muted); font-size: 11px; margin-inline-end: .6em; }
 .viewer { padding: 0; border: 0; background: transparent; max-width: min(100vw - 24px, 1020px); max-height: 94dvh; color: white; overflow: visible; }
 .viewer::backdrop { background: #131c17e8; }
 .viewer > div { position: relative; }

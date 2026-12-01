@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
+from src.agent.reporter import RunReport
 from src.reader import SessionSummary
 
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -26,6 +27,7 @@ class HandoffRequest(BaseModel):
 class MockRequest(BaseModel):
     talker: Identifier = "filehelper"
     content: Content = "刚确认好了，明天九点在西门碰面。"
+    is_from_me: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,11 +70,17 @@ class SessionsResult(BaseModel):
     version: int
     mode: Literal["mock", "live"]
     sessions: list[Session]
+    following_sessions: list[Session]
 
 
 class MessagesResult(BaseModel):
     version: int
     messages: list[Message]
+
+
+class ReportsResult(BaseModel):
+    version: int
+    reports: list[RunReport]
 
 
 class SendResult(BaseModel):

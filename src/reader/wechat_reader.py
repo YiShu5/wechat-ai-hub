@@ -276,6 +276,8 @@ class WeChatReader:
         self,
         limit: int = 50,
         contact_map: Optional[dict[str, Contact]] = None,
+        *,
+        talkers: list[str] | None = None,
     ) -> list[SessionSummary]:
         """读取 session.db 的最近会话列表（按最新消息时间倒序，并附带联系人备注/昵称）。"""
         db_path = self.session_db_path
@@ -304,10 +306,15 @@ class WeChatReader:
                     else ("sort_timestamp" if "sort_timestamp" in cols else "0")
                 )
 
+                selection = ""
+                params: list[str | int] = []
+                if talkers is not None:
+                    selection = "WHERE username IN (" + ",".join("?" for _ in talkers) + ")"
+                    params.extend(talkers)
                 rows = conn.execute(
                     f"SELECT username, {summary_expr}, {unread_col}, {ts_col} "
-                    f"FROM SessionTable ORDER BY {ts_col} DESC LIMIT ?",
-                    (limit,),
+                    f"FROM SessionTable {selection} ORDER BY {ts_col} DESC LIMIT ?",
+                    [*params, limit],
                 ).fetchall()
 
                 sessions: list[SessionSummary] = []
@@ -377,6 +384,20 @@ class WeChatReader:
             result.reverse()
         return result
 
+    def read_agent_messages(
+        self, talker: str, after: dict[str, int] | None
+    ) -> list[ChatMessage]:
+        """转交时每个分库取最近 30 条作上下文；之后按分库自增 ID 读全量增量。"""
+        table = message_table_name(talker)
+        collected = []
+        for path in self.list_message_dbs():
+            collected.extend(self._read_messages_from_shard(
+                shard_path=path, raw_key=self.get_key_for_db(path), table=table,
+                talker=talker, contacts={}, limit=30 if after is None else -1,
+                after_local_id=0 if after is None else after.get(path.name, 0),
+            ))
+        return sorted(collected, key=lambda row: (row.timestamp, row.local_id, row.source_db))
+
     def _read_messages_from_shard(
         self,
         shard_path: Path,
@@ -385,6 +406,7 @@ class WeChatReader:
         talker: str,
         limit: int,
         contacts: dict[str, Contact],
+        after_local_id: int | None = None,
     ) -> list[ChatMessage]:
         def _read(snap: DbSnapshot) -> list[ChatMessage]:
             with open_encrypted_snapshot(snap, raw_key, key_cache=self.key_cache) as conn:
@@ -415,11 +437,16 @@ class WeChatReader:
                     else "''"
                 )
 
+                if after_local_id is None:
+                    selection = f"ORDER BY {ts_col} DESC, {local_id_col} DESC LIMIT ?"
+                    params = (limit,)
+                else:
+                    selection = f"WHERE {local_id_col} > ? ORDER BY {local_id_col} DESC LIMIT ?"
+                    params = (after_local_id, limit)
                 rows = conn.execute(
                     f"SELECT {local_id_col}, {server_id_col}, {type_col}, {ts_col}, "
                     f"{sender_id_col}, {is_sender_col}, {content_expr} "
-                    f'FROM "{table}" ORDER BY {ts_col} DESC, {local_id_col} DESC LIMIT ?',
-                    (limit,),
+                    f'FROM "{table}" {selection}', params,
                 ).fetchall()
 
                 messages: list[ChatMessage] = []

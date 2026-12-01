@@ -69,10 +69,28 @@ class MockSource:
             self._unread[talker] += 1
             return message
 
-    def get_sessions(self, limit: int = 50) -> list[SessionSummary]:
+    def record_self(self, talker: str, content: str) -> MockMessage:
+        with self._lock:
+            if talker not in self._messages:
+                raise KeyError(talker)
+            return self._append(talker, self.self_wxid, content)
+
+    def read_agent_messages(
+        self, talker: str, after: dict[str, int] | None
+    ) -> list[MockMessage]:
+        with self._lock:
+            rows = self._messages[talker]
+            if after is None:
+                return rows[-30:]
+            return [row for row in rows if row.local_id > after.get("mock", 0)]
+
+    def get_sessions(
+        self, limit: int = 50, *, talkers: list[str] | None = None
+    ) -> list[SessionSummary]:
         with self._lock:
             latest = sorted(
-                (messages[-1] for messages in self._messages.values()),
+                (messages[-1] for talker, messages in self._messages.items()
+                 if messages and (talkers is None or talker in talkers)),
                 key=lambda m: (m.timestamp, m.local_id),
                 reverse=True,
             )
