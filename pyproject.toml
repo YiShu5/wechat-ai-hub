@@ -6,6 +6,11 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.165.0",
     "httpx>=0.29.0",
+    "pillow>=13.0.0",
+    "pyobjc-framework-cocoa>=13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-quartz>=13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-screencapturekit>=13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-vision>=13.1 ; sys_platform == 'darwin'",
     "sqlcipher3>=0.6.5",
     "uvicorn>=0.55.0",
     "zstandard>=0.25.0",

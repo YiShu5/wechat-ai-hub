@@ -1,9 +1,8 @@
 """本机单进程 FastAPI 服务。所有客户端共享同一个版本号。"""
 
 import asyncio
-import hashlib
 import time
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Annotated
@@ -105,9 +104,8 @@ def create_app(
             path: str | Path = ":memory:"
             account = "mock"
             if isinstance(source, WeChatReader):
-                account_path = str(source.db_storage_dir.resolve())
-                account = hashlib.sha256(account_path.encode()).hexdigest()
-                path = tickets_dir / f"{account}.db"
+                path = Store.account_path(tickets_dir, source.db_storage_dir)
+                account = path.stem
             with closing(Store(path)) as store:
                 reporter = Reporter((archive_dir or tickets_dir / "archives") / account)
                 agent = HandoffAgent(
@@ -116,9 +114,28 @@ def create_app(
                 )
                 hub = Hub(source, store, clock, agent)
                 agent.start()
+
+                # SQLite 的 data_version 仅因其他连接提交而变化，能看到独立 RPA 进程的回执。
+                async def watch_tickets(version: int) -> None:
+                    while True:
+                        await asyncio.sleep(0.25)
+                        current = await run_in_threadpool(store.data_version)
+                        if current != version:
+                            version = current
+                            clock.bump()
+
+                watcher = (
+                    None
+                    if path == ":memory:"
+                    else asyncio.create_task(watch_tickets(store.data_version()))
+                )
                 try:
                     yield
                 finally:
+                    if watcher is not None:
+                        watcher.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await watcher
                     await agent.close()
 
     app = FastAPI(title="WeChat AI Hub", lifespan=lifespan)
