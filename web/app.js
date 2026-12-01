@@ -1,4 +1,4 @@
-import { conversations, markRead, sendMessage, setManaged, subscribe } from './mock.js';
+import { api, followSessions } from './api.js';
 import { icon } from './icons.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -8,46 +8,61 @@ const escape = (value) => String(value).replace(/[&<>"']/g, (ch) => ({
 })[ch]);
 const desktop = matchMedia('(min-width: 640px)');
 const drafts = new Map();
-const state = { tab: 'wechat', selected: 'lin', mobile: 'list', filter: 'all', account: '', query: '' };
-const selected = () => conversations.find((chat) => chat.id === state.selected);
-const scopedChats = () => conversations.filter((chat) => !state.account || chat.account === state.account);
+const outbox = new Map();
+const handoffsPending = new Set();
+const handoffErrors = new Map();
+const state = { tab: 'wechat', selected: null, mobile: 'list', filter: 'all', query: '' };
+let sessions = [];
+let sourceMode = '';
+let disconnected = false;
+let messages = null;
+let messageError = false;
+let messageRequest = 0;
+const selected = () => sessions.find((chat) => chat.username === state.selected);
+const activeTalker = () => state.tab === 'wechat' && (desktop.matches || state.mobile === 'chat') ? selected()?.username : null;
 const thread = $('#thread');
 const input = $('#draft');
 const list = $('#conversations');
 const pop = $('#tool-popover');
-const inlineBadge = (chat) => `<span class="account-tag ${chat.account === '生活号' ? 'personal' : ''}">${escape(chat.account)}</span>`;
 const aiBadge = '<span class="ai-pill"><i></i>AI 跟进中</span>';
-const avatar = (src, css = '') => `<img class="avatar ${css}" src="${escape(src)}" alt="">`;
-const preview = (chat) => {
-  const last = chat.messages.at(-1);
-  return last?.text || (last?.image ? '[图片]' : '');
-};
+const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
+const timeLabel = (seconds) => timeFormat.format(new Date(seconds * 1000));
+const chatName = (chat) => chat.display_name || chat.username;
+const chatRoute = (id) => '#/chat/' + encodeURIComponent(id);
+const modeLabel = (mode) => mode === 'send1' ? '发送首句' : '等待对方来信';
+
+function avatar(name, group = false, css = '') {
+  const mark = group ? icon('users', 22) : escape(Array.from(name.trim())[0] || '微');
+  return `<span class="avatar initials ${css}" aria-hidden="true">${mark}</span>`;
+}
 
 $$('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
-const accounts = [...new Set(conversations.map((chat) => chat.account))];
-$('#accounts').innerHTML = '<option value="">全部账号</option>' + accounts.map((name) => `<option>${escape(name)}</option>`).join('');
 if (!/Mac|iPhone|iPad/.test(navigator.userAgent)) $('#shortcut').textContent = 'Ctrl K';
 
 function renderList() {
   const focusId = list.contains(document.activeElement) ? document.activeElement.dataset.chat : null;
-  const scoped = scopedChats();
-  const filtered = scoped.filter((chat) =>
-    (state.filter !== 'unread' || chat.unread > 0) &&
-    (state.filter !== 'ai' || chat.managed) &&
-    (!state.query || [chat.name, chat.account, chat.detail, preview(chat)].some((text) => text.toLowerCase().includes(state.query))),
+  const filtered = sessions.filter((chat) =>
+    (state.filter !== 'unread' || chat.unread_count > 0) &&
+    (state.filter !== 'ai' || chat.ai_following) &&
+    (!state.query || [chatName(chat), chat.username, chat.summary].some((text) => text.toLowerCase().includes(state.query))),
   );
-  $('#total').textContent = scoped.length;
-  $('#unread-count').textContent = scoped.reduce((n, chat) => n + chat.unread, 0) || '';
-  $('#managed-count').textContent = `正在跟进 ${scoped.filter((chat) => chat.managed).length} 个会话`;
+  $('#total').textContent = sourceMode ? sessions.length : '';
+  $('#unread-count').textContent = sessions.reduce((n, chat) => n + chat.unread_count, 0) || '';
+  $('#managed-count').textContent = sourceMode ? `正在跟进 ${sessions.filter((chat) => chat.ai_following).length} 个会话` : '';
   $$('[data-filter]').forEach((btn) => btn.setAttribute('aria-pressed', btn.dataset.filter === state.filter));
   list.innerHTML = filtered.map((chat) => `
-    <button type="button" class="conversation" data-chat="${escape(chat.id)}" aria-current="${state.tab === 'wechat' && chat.id === state.selected && (desktop.matches || state.mobile === 'chat')}">
-      <span class="avatar-wrap">${avatar(chat.avatar)}${chat.unread ? `<span class="unread-badge" aria-label="${chat.unread} 条未读">${chat.unread}</span>` : ''}</span>
-      <span class="row-content"><span class="row-top"><strong>${escape(chat.name)}</strong>${chat.group ? icon('users', 14) : ''}<time>${escape(chat.time)}</time></span>
-        <span class="row-preview">${escape(preview(chat))}</span>
-        <span class="row-tags">${inlineBadge(chat)}${chat.managed ? aiBadge : ''}</span>
+    <button type="button" class="conversation" data-chat="${escape(chat.username)}" aria-current="${chat.username === activeTalker()}">
+      <span class="avatar-wrap">${avatar(chatName(chat), chat.is_group)}${chat.unread_count ? `<span class="unread-badge" aria-label="${chat.unread_count} 条未读">${chat.unread_count}</span>` : ''}</span>
+      <span class="row-content"><span class="row-top"><strong>${escape(chatName(chat))}</strong>${chat.is_group ? icon('users', 14) : ''}<time>${timeLabel(chat.last_timestamp)}</time></span>
+        <span class="row-preview">${escape(chat.summary)}</span>
+        ${chat.ai_following ? `<span class="row-tags">${aiBadge}</span>` : ''}
       </span>
-    </button>`).join('') || `<div class="empty">${icon('inbox', 30)}<strong>${state.query ? '没有找到相关会话' : '暂无符合条件的会话'}</strong><button data-reset>查看全部会话</button></div>`;
+    </button>`).join('');
+  if (!filtered.length) {
+    if (!sourceMode) list.innerHTML = `<p class="load-status">${disconnected ? '连接失败，正在重试…' : '正在读取会话…'}</p>`;
+    else if (!sessions.length) list.innerHTML = '<div class="empty"><strong>暂无会话</strong></div>';
+    else list.innerHTML = `<div class="empty">${icon('inbox', 30)}<strong>${state.query ? '没有找到相关会话' : '暂无符合条件的会话'}</strong><button data-reset>查看全部会话</button></div>`;
+  }
   if (focusId) list.querySelector(`[data-chat="${CSS.escape(focusId)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -57,45 +72,62 @@ function dateLabel(date) {
   return (today ? '今天 · ' : '') + day.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
 }
 
+function receipt(message) {
+  if (!message.is_from_me) return '';
+  const labels = { sending: '提交中', queued: '已排队', recorded: '已记录', failed: '提交未确认' };
+  const retry = message.status === 'failed' ? `<button type="button" data-retry="${escape(message.cid)}">重试</button>` : '';
+  return `<span class="receipt">${icon(message.status === 'recorded' ? 'checks' : 'clock', 13)}${labels[message.status]}${retry}</span>`;
+}
+
 function renderChat(jump = false) {
   const chat = selected();
   const nearBottom = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 32;
   const oldTop = thread.scrollTop;
-  $('#chat-name').textContent = chat.name;
-  $('#chat-account').innerHTML = inlineBadge(chat);
-  $('#chat-info').innerHTML = `<span>${escape(chat.detail)}</span><i class="meta-dot"></i><span class="${chat.managed ? 'managed-text' : ''}">${chat.managed ? '<i class="ai-dot"></i> AI 跟进中' : '由我跟进'}</span>`;
-  $$('[data-managed]').forEach((btn) => btn.setAttribute('aria-pressed', String(chat.managed) === btn.dataset.managed));
+  const unavailable = Boolean(sourceMode && state.selected && !chat);
+  $('#chat-name').textContent = chat ? chatName(chat) : (unavailable ? '会话暂不可用' : (sourceMode ? '暂无会话' : '微信'));
+  $('.handoff').hidden = !chat;
+  $('#composer').hidden = !chat;
+  $('#handoff-feedback').hidden = !chat || !handoffErrors.has(chat.username);
+  if (!chat) {
+    $('#chat-info').textContent = '';
+    thread.innerHTML = unavailable ? '<p class="load-status">此会话不在最近会话列表中，请重新选择会话。</p>' : '';
+    return;
+  }
+  const handoffStatus = handoffsPending.has(chat.username) ? '正在更新…' : '';
+  const ownership = chat.ai_following ? '<i class="ai-dot"></i> AI 跟进中' : '由我跟进';
+  $('#chat-info').innerHTML = `<span>${chat.is_group ? '群聊' : '单聊'}</span><i class="meta-dot"></i><span class="${chat.ai_following ? 'managed-text' : ''}">${handoffStatus || ownership}</span>`;
+  $$('[data-mode]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', btn.dataset.mode === (chat.handoff_mode || 'manual'));
+    btn.disabled = handoffsPending.has(chat.username);
+  });
+  const local = Array.from(outbox.values()).filter((message) => message.talker === chat.username);
+  const timeline = [...(messages || []), ...local];
   let lastDay = '';
-  const messages = chat.messages.map((message) => {
-    const date = dateLabel(message.sentAt || Date.now());
+  const bubbles = timeline.map((message) => {
+    const date = dateLabel(message.timestamp * 1000);
     const separator = date === lastDay ? '' : `<div class="date-line"><span>${escape(date)}</span></div>`;
     lastDay = date;
-    const mine = message.side === 'out';
-    const isPhoto = Boolean(message.image);
-    const verified = message.status === 'verified';
-    const receipt = mine ? `<span class="receipt" title="本地模拟回执">${icon(verified ? 'checks' : 'clock', 13)}${verified ? '已核实' : '发送中'}<span class="mobile-receipt"> · 模拟回执</span></span>` : '';
-    const bubble = isPhoto ? `
-      <button type="button" class="photo-message" data-photo="${escape(message.id)}" aria-label="查看${escape(message.imageAlt)}">
-        <img src="${escape(message.image)}" alt="${escape(message.imageAlt)}" width="1100" height="660">
-        <span class="photo-caption">${icon('photo', 14)}${escape(message.imageName || '图片')}${icon('expand', 13)}</span>
-      </button>` : `<div class="bubble">${escape(message.text)}</div>`;
+    const mine = message.is_from_me;
+    const sender = mine ? '我' : (message.sender_name || message.sender || chatName(chat));
     return `${separator}<article class="message ${mine ? 'outgoing' : 'incoming'}">
-      ${avatar(mine ? './assets/self.jpg' : chat.avatar, 'message-avatar')}
-      <div class="message-body"><div class="message-meta"><span>${mine ? '我' : escape(chat.name)}</span><time>${escape(message.time)}</time></div>${bubble}${receipt}</div>
+      ${mine ? '<img class="avatar message-avatar" src="./assets/self.jpg" alt="">' : avatar(sender, false, 'message-avatar')}
+      <div class="message-body"><div class="message-meta"><span>${escape(sender)}</span><time>${timeLabel(message.timestamp)}</time></div><div class="bubble">${escape(message.content || '[非文本消息]')}</div>${receipt(message)}</div>
     </article>`;
   }).join('');
-  thread.innerHTML = `<div class="thread-inner">${messages}</div>`;
-  if (jump || nearBottom) thread.scrollTop = thread.scrollHeight;
-  else thread.scrollTop = oldTop;
+  let notice = '';
+  if (messageError) notice = '<p class="load-status" role="status">读取消息失败。<button data-reload>重试</button></p>';
+  else if (!messages) notice = '<p class="load-status">正在读取消息…</p>';
+  else if (!timeline.length) notice = '<div class="empty">暂无消息</div>';
+  thread.innerHTML = `<div class="thread-inner">${notice}${bubbles}</div>`;
+  thread.scrollTop = jump || nearBottom ? thread.scrollHeight : oldTop;
 }
 
 function renderReports() {
-  const reports = scopedChats().filter((chat) => chat.report);
-  $('#reports').innerHTML = `<header class="report-heading"><span class="agent-icon">${icon('spark', 22)}</span><div><h2>交班汇报</h2><p>${escape(dateLabel(Date.now()))} · ${reports.length} 份汇报</p></div></header>
-    <div class="report-feed">${reports.map((chat) => `<article class="report-card">
-      <header>${avatar(chat.avatar)}<div><b>${escape(chat.name)}</b>${inlineBadge(chat)}</div><button data-open="${escape(chat.id)}">查看会话 ${icon('right', 13)}</button></header>
-      <dl>${[['decision', '等您定的事', 'clipboard'], ['reply', '回了什么', 'reply'], ['effect', '效果', 'chart']].map(([key, title, glyph]) => `<div class="report-line ${key}"><dt>${icon(glyph, 16)}${title}</dt><dd>${escape(chat.report[key])}</dd></div>`).join('')}</dl>
-    </article>`).join('') || '<div class="empty"><strong>这个账号暂无交班汇报</strong><button data-accounts-reset>查看全部账号</button></div>'}</div>`;
+  const following = sessions.filter((chat) => chat.ai_following);
+  $('#reports').innerHTML = `<header class="report-heading"><span class="agent-icon">${icon('spark', 22)}</span><div><h2>AI 跟进</h2></div></header>
+    <div class="report-feed">${following.map((chat) => `<article class="report-card">
+      <header>${avatar(chatName(chat), chat.is_group)}<div><b>${escape(chatName(chat))}</b><span class="account-tag">${modeLabel(chat.handoff_mode)}</span></div><button data-open="${escape(chat.username)}">查看会话 ${icon('right', 13)}</button></header>
+    </article>`).join('') || `<p class="${sourceMode ? 'empty' : 'load-status'}">${sourceMode ? '暂无 AI 跟进会话' : (disconnected ? '连接失败，正在重试…' : '正在读取会话…')}</p>`}</div>`;
 }
 
 function syncView(jump = false) {
@@ -108,6 +140,7 @@ function syncView(jump = false) {
   $('#chat').hidden = reporting;
   $('#reports').hidden = !reporting;
   $('#agent-summary').setAttribute('aria-pressed', reporting);
+  $('#connection').textContent = disconnected ? '连接中断，正在重试' : ({ live: '本地微信', mock: '模拟数据' }[sourceMode] || '正在连接');
   renderList();
   if (reporting) renderReports();
   else renderChat(jump);
@@ -119,77 +152,92 @@ function closeTools() {
 }
 
 function syncInput() {
-  drafts.set(state.selected, input.value);
-  $('#send').disabled = !input.value.trim();
+  if (state.selected) drafts.set(state.selected, input.value);
+  $('#send').disabled = !state.selected || !input.value.trim();
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 98) + 'px';
 }
 
 function applyRoute() {
   const [, page, id] = location.hash.split('/');
-  const target = page === 'chat' && conversations.find((chat) => chat.id === id);
-  state.tab = page === 'agent' ? 'agent' : 'wechat';
-  state.mobile = target ? 'chat' : 'list';
-  if (target) {
-    state.selected = target.id;
-    if (state.account && state.account !== target.account) updateAccount(target.account);
+  let next = state.selected ?? sessions[0]?.username ?? null;
+  if (page === 'chat') {
+    // 即使目标已滚出最近会话列表，也保留收件人和草稿，等用户明确选择下一项。
+    try { next = decodeURIComponent(id || '') || null; } catch { next = null; }
   }
+  const changed = next !== state.selected;
+  state.tab = page === 'agent' ? 'agent' : 'wechat';
+  state.mobile = page === 'chat' ? 'chat' : 'list';
+  if (changed) {
+    state.selected = next;
+    messages = null;
+    messageError = false;
+    input.value = drafts.get(state.selected) || '';
+    closeTools();
+    syncInput();
+  }
+  syncView(changed);
+}
+
+async function loadMessages() {
+  const talker = activeTalker();
+  if (!talker) return;
+  const request = ++messageRequest;
+  try {
+    const snapshot = await api(`messages?talker=${encodeURIComponent(talker)}`);
+    if (request !== messageRequest || talker !== activeTalker()) return;
+    messages = snapshot.messages;
+    for (const message of messages) {
+      if (message.cid) outbox.delete(message.cid);
+    }
+    // 已受理但已滚出最近消息窗口的工单也应服从本次快照。
+    for (const [cid, local] of outbox) {
+      if (local.talker === talker && local.acceptedVersion <= snapshot.version) outbox.delete(cid);
+    }
+    messageError = false;
+    renderChat();
+  } catch (error) {
+    if (request !== messageRequest || talker !== activeTalker()) return;
+    messageError = true;
+    renderChat();
+    throw error;
+  }
+}
+
+function openRoute() {
   closeTools();
-  input.value = drafts.get(state.selected) || '';
-  syncView(true);
-  syncInput();
-  if (state.tab === 'wechat' && (desktop.matches || target)) markRead(state.selected);
+  applyRoute();
+  loadMessages().catch(() => {}); // 聊天区提供重试操作。
 }
 
 function navigate(route) {
-  if (location.hash === route) applyRoute();
+  if (location.hash === route) openRoute();
   else location.hash = route;
 }
 
-window.addEventListener('hashchange', applyRoute);
-desktop.addEventListener('change', applyRoute);
-subscribe(() => syncView());
+window.addEventListener('hashchange', openRoute);
+desktop.addEventListener('change', openRoute);
 $$('nav [data-tab]').forEach((btn) => btn.addEventListener('click', () => navigate(`#/${btn.dataset.tab}`)));
 $('.back').addEventListener('click', () => navigate('#/wechat'));
 $('#agent-summary').addEventListener('click', () => navigate('#/agent'));
 $('#reports').addEventListener('click', (event) => {
-  if (event.target.closest('[data-accounts-reset]')) {
-    updateAccount('');
-    syncView();
-    return;
-  }
   const button = event.target.closest('[data-open]');
-  if (button) navigate(`#/chat/${button.dataset.open}`);
+  if (button) navigate(chatRoute(button.dataset.open));
 });
 list.addEventListener('click', (event) => {
   const button = event.target.closest('[data-chat]');
-  if (button) navigate(`#/chat/${button.dataset.chat}`);
+  if (button) navigate(chatRoute(button.dataset.chat));
   if (event.target.closest('[data-reset]')) {
-    updateAccount('');
     state.query = '';
     state.filter = 'all';
     $('#search').value = '';
-    syncView();
+    renderList();
   }
 });
 $$('[data-filter]').forEach((btn) => btn.addEventListener('click', () => { state.filter = btn.dataset.filter; renderList(); }));
-function updateAccount(account) {
-  state.account = account;
-  $('#accounts').value = account;
-  $('#account-label').textContent = account || '全部账号';
-}
-$('#accounts').addEventListener('change', (event) => {
-  updateAccount(event.target.value);
-  const candidates = scopedChats();
-  if (!candidates.includes(selected())) {
-    state.selected = candidates[0].id;
-    if (location.hash.startsWith('#/chat/')) history.replaceState(null, '', `#/chat/${state.selected}`);
-  }
-  applyRoute();
-});
 $('#search').addEventListener('input', (event) => { state.query = event.target.value.trim().toLowerCase(); renderList(); });
 document.addEventListener('keydown', (event) => {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !$('#viewer').open) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
     if (!desktop.matches && (state.mobile === 'chat' || state.tab === 'agent')) {
       navigate('#/wechat');
@@ -198,7 +246,37 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.key === 'Escape') closeTools();
 });
-$$('[data-managed]').forEach((btn) => btn.addEventListener('click', () => setManaged(state.selected, btn.dataset.managed === 'true')));
+$$('[data-mode]').forEach((btn) => btn.addEventListener('click', async () => {
+  const talker = activeTalker();
+  if (!talker || handoffsPending.has(talker)) return;
+  const mode = btn.dataset.mode;
+  handoffsPending.add(talker);
+  handoffErrors.delete(talker);
+  renderChat();
+  try {
+    await api('handoff', { talker, mode });
+    // 跟进状态和列表徽标一起从长轮询触发的会话快照更新。
+  } catch {
+    handoffErrors.set(talker, mode);
+    reconcileHandoffErrors();
+  } finally {
+    handoffsPending.delete(talker);
+    if (talker === activeTalker()) renderChat();
+  }
+}));
+
+async function submitMessage(message) {
+  message.status = 'sending';
+  renderChat(true);
+  const { talker, content, cid } = message;
+  try {
+    const { ticket, version } = await api('send', { talker, content, cid });
+    Object.assign(message, ticket, { acceptedVersion: version });
+  } catch {
+    message.status = 'failed';
+  }
+  if (talker === activeTalker()) renderChat();
+}
 
 input.addEventListener('input', syncInput);
 input.addEventListener('keydown', (event) => {
@@ -209,13 +287,24 @@ input.addEventListener('keydown', (event) => {
 });
 $('#composer').addEventListener('submit', (event) => {
   event.preventDefault();
-  if (!input.value.trim()) return;
-  sendMessage(state.selected, input.value);
+  const content = input.value.trim();
+  if (!activeTalker() || !content) return;
+  const message = {
+    talker: state.selected, content, cid: crypto.randomUUID(),
+    timestamp: Math.floor(Date.now() / 1000), is_from_me: true,
+  };
+  outbox.set(message.cid, message);
+  submitMessage(message);
   input.value = '';
   syncInput();
   closeTools();
-  thread.scrollTop = thread.scrollHeight;
   input.focus({ preventScroll: true });
+});
+thread.addEventListener('click', (event) => {
+  if (event.target.closest('[data-reload]')) loadMessages().catch(() => {});
+  const button = event.target.closest('[data-retry]');
+  const message = button && outbox.get(button.dataset.retry);
+  if (message?.status === 'failed' && message.talker === activeTalker()) submitMessage(message);
 });
 
 const choices = { emoji: ['😊', '👍', '🌿', '🙌', '❤️', '👌', '🎉', '☕'], quick: ['好的，收到。', '我确认一下，稍后回复你。', '辛苦啦，谢谢！'] };
@@ -239,19 +328,26 @@ document.addEventListener('click', (event) => {
   if (!pop.hidden && !event.target.closest('#tool-popover,[data-pop]')) closeTools();
 });
 
-const viewer = $('#viewer');
-thread.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-photo]');
-  if (!button) return;
-  const photo = selected().messages.find((message) => message.id === button.dataset.photo);
-  $('#full-photo').src = photo.image;
-  $('#full-photo').alt = photo.imageAlt;
-  $('#photo-caption').textContent = photo.imageAlt;
-  viewer.showModal();
-});
-$('.viewer-close').addEventListener('click', () => viewer.close());
-viewer.addEventListener('click', (event) => { if (event.target === viewer) viewer.close(); });
+function reconcileHandoffErrors() {
+  for (const chat of sessions) {
+    if (handoffErrors.get(chat.username) === (chat.handoff_mode || 'manual')) {
+      handoffErrors.delete(chat.username);
+    }
+  }
+}
+
 applyRoute();
+followSessions(async (snapshot) => {
+  sessions = snapshot.sessions;
+  reconcileHandoffErrors();
+  sourceMode = snapshot.mode;
+  disconnected = false;
+  applyRoute();
+  await loadMessages();
+}, () => {
+  disconnected = true;
+  syncView();
+});
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('离线缓存暂时不可用', error));
 }

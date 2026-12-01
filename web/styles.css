@@ -69,6 +69,7 @@ h1, h2, p { margin: 0; }
 .conversation[aria-current=true]::after { background: transparent; }
 .avatar-wrap { position: relative; flex: none; }
 .avatar { width: 46px; height: 46px; display: block; flex: none; object-fit: cover; border-radius: 10px; background: #dfe5dc; }
+.avatar.initials { display: grid; place-items: center; color: #3e6a50; background: #dcebdd; font-weight: 600; }
 .unread-badge { position: absolute; right: -5px; top: -5px; min-width: 17px; height: 17px; padding: 0 3px; border: 1.5px solid #fff; background: #dc574e; color: white; border-radius: 20px; text-align: center; font-size: 10px; font-weight: 650; line-height: 14px; }
 .row-content { display: block; min-width: 0; width: 100%; }
 .row-top { gap: 5px; line-height: 20px; }
@@ -93,6 +94,8 @@ h1, h2, p { margin: 0; }
 .agent-summary > span:last-child { color: #839082; }
 .empty { display: grid; justify-items: center; gap: 12px; padding: 40px 12px; font-size: 13px; color: var(--muted); }
 .empty button { color: var(--green); text-decoration: underline; text-underline-offset: 3px; }
+.load-status { padding: 12px 16px; color: var(--muted); font-size: 13px; }
+.load-status button, .receipt button { color: var(--green); text-decoration: underline; text-underline-offset: 2px; }
 .chat { background: #f2f5ef; }
 .chat-head, .report-heading { flex: none; display: flex; align-items: center; padding: 17px clamp(19px, 3vw, 50px); min-height: 82px; border-bottom: 1px solid var(--line); background: #fdfefb; gap: 12px; }
 .chat-identity { min-width: 0; }
@@ -109,6 +112,7 @@ h1, h2, p { margin: 0; }
 .handoff-options { gap: 2px; border: 1px solid #e0dce5; background: #f2f0f4; padding: 3px; border-radius: 8px; }
 .handoff-options button { border-radius: 5px; padding: 4px 11px; color: #7c7680; font-size: 12px; line-height: 18px; }
 .handoff-options button[aria-pressed=true] { background: #fff; color: #735096; font-weight: 600; box-shadow: 0 1px 3px #3d294d20; }
+.handoff-options button:disabled { opacity: .65; }
 .back { display: none !important; }
 .thread { flex: 1; background-color: #f3f5f0; background-image: radial-gradient(#526b4c0c .8px, transparent .8px); background-size: 7px 7px; }
 .thread-inner { max-width: 1120px; padding: clamp(14px, 2.5vh, 28px) clamp(19px, 3vw, 50px) 24px; margin: auto; }

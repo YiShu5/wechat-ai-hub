@@ -73,9 +73,13 @@ class Store:
             ).fetchall()
         return [dict(row) for row in reversed(rows)]
 
-    def handoff(self, talker: str, mode: str) -> bool:
-        """保存是否需要首句回复的选择，返回跟进状态是否发生变化。"""
+    def handoff(self, talker: str, mode: str | None) -> bool:
+        """设置 AI 跟进模式，传 None 结束跟进。返回状态是否发生变化。"""
         with self._lock, self._db:
+            if mode is None:
+                return self._db.execute(
+                    "DELETE FROM handoffs WHERE talker = ?", (talker,)
+                ).rowcount == 1
             result = self._db.execute(
                 """INSERT INTO handoffs (talker, mode) VALUES (?, ?)
                    ON CONFLICT(talker) DO UPDATE SET mode = excluded.mode

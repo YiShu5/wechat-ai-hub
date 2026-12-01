@@ -36,6 +36,15 @@ class ServerApiTests(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1")
         )
 
+    async def test_root_serves_web_homepage_and_assets(self):
+        client = await self.client()
+        web = Path(__file__).resolve().parents[1] / "web"
+        for url, filename in (("/", "index.html"), ("/app.js", "app.js")):
+            with self.subTest(url=url):
+                response = await client.get(url)
+                response.raise_for_status()
+                self.assertEqual(response.content, (web / filename).read_bytes())
+
     async def test_mock_message_updates_timeline_and_wakes_all_waiters(self):
         client = await self.client()
         before = (await client.get("/api/sessions")).json()
@@ -203,25 +212,28 @@ class ServerApiTests(unittest.IsolatedAsyncioTestCase):
         fresh = (await client.get("/api/messages", params=query)).json()
         self.assertEqual(fresh["messages"][-1], incoming["message"])
 
-    async def test_handoff_records_both_modes_and_retries_are_idempotent(self):
+    async def test_handoff_changes_mode_and_returns_to_manual_idempotently(self):
         client = await self.client()
-        initial = (await client.get("/api/sessions")).json()
-        previous = initial["version"]
-        for mode in ("no_send1", "send1"):
+        other = {"talker": "wxid_demo_xu", "mode": "send1"}
+        previous = (await client.post("/api/handoff", json=other)).json()["version"]
+        for mode in ("no_send1", "send1", "manual"):
             with self.subTest(mode=mode):
+                expected_mode = None if mode == "manual" else mode
                 body = {"talker": "filehelper", "mode": mode}
                 handoff = (await client.post("/api/handoff", json=body)).json()
-                self.assertTrue(handoff["ai_following"])
-                self.assertEqual(handoff["handoff_mode"], mode)
+                self.assertEqual(handoff["ai_following"], expected_mode is not None)
+                self.assertEqual(handoff["handoff_mode"], expected_mode)
                 self.assertGreater(handoff["version"], previous)
                 previous = handoff["version"]
                 retry = (await client.post("/api/handoff", json=body)).json()
                 self.assertEqual(retry["version"], previous)
                 sessions = (await client.get("/api/sessions")).json()
                 self.assertEqual(sessions["version"], previous)
+                modes = {"filehelper": expected_mode, other["talker"]: other["mode"]}
                 for row in sessions["sessions"]:
-                    self.assertEqual(row["ai_following"], row["username"] == "filehelper")
-                    self.assertEqual(row["handoff_mode"], mode if row["ai_following"] else None)
+                    expected = modes.get(row["username"])
+                    self.assertEqual(row["ai_following"], expected is not None)
+                    self.assertEqual(row["handoff_mode"], expected)
 
     async def test_invalid_requests_leave_version_unchanged(self):
         client = await self.client()

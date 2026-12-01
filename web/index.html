@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#172a23">
-  <meta name="description" content="在一个工作台查看微信会话、回复消息和处理 AI 交班汇报。">
+  <meta name="description" content="在一个工作台查看微信会话、回复消息和管理 AI 跟进。">
   <title>微信协作台 · WeChat Hub</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icons/mark.svg">
@@ -25,14 +25,13 @@
       <button type="button" data-tab="agent"><span data-icon="spark"></span>Agent</button>
       <button type="button" data-tab="wechat" aria-pressed="true"><span data-icon="chats"></span>微信</button>
     </nav>
-    <div class="presence"><span class="local"><i></i>本地模拟</span><span class="profile"><img src="./assets/self.jpg" alt="我的头像"></span></div>
+    <div class="presence"><span class="local" role="status"><i></i><span id="connection">正在连接</span></span><span class="profile"><img src="./assets/self.jpg" alt="我的头像"></span></div>
   </header>
   <main id="workspace" class="workspace" data-tab="wechat" data-mobile="list">
     <aside class="sidebar" aria-label="微信会话">
       <div class="side-controls">
         <div class="side-title">
           <h1>会话<span id="total"></span></h1>
-          <label class="account-picker"><span data-icon="account"></span><span id="account-label">全部账号</span><span data-icon="down"></span><select id="accounts" aria-label="筛选微信账号"></select></label>
         </div>
         <div class="searchbox"><span data-icon="search"></span><input id="search" type="search" autocomplete="off" placeholder="搜索会话" aria-label="搜索会话"><kbd id="shortcut">⌘ K</kbd></div>
         <div class="filters" aria-label="筛选会话">
@@ -52,14 +51,19 @@
       <header class="chat-head">
         <button class="icon-button back" type="button" aria-label="返回会话列表"><span data-icon="back"></span></button>
         <div class="chat-identity">
-          <div class="chat-title"><h2 id="chat-name"></h2><span id="chat-account"></span></div>
+          <div class="chat-title"><h2 id="chat-name"></h2></div>
           <div id="chat-info" class="chat-info"></div>
         </div>
-        <div class="handoff" role="group" aria-label="转交 AI">
+        <div class="handoff" role="group" aria-label="跟进方式">
           <span class="handoff-label"><span data-icon="spark"></span>转交 AI</span>
-          <div class="handoff-options"><button data-managed="true" title="将此会话交给 AI 跟进">发1</button><button data-managed="false" title="由我接手此会话">不发1</button></div>
+          <div class="handoff-options">
+            <button type="button" data-mode="send1" title="交给 AI 并发送首句">发1</button>
+            <button type="button" data-mode="no_send1" title="交给 AI 并等待对方来信">不发1</button>
+            <button type="button" data-mode="manual" title="结束 AI 跟进">切回人工</button>
+          </div>
         </div>
       </header>
+      <p id="handoff-feedback" class="load-status" role="status" hidden>跟进方式更新未确认，可重试。</p>
       <div id="thread" class="thread" role="region" aria-label="聊天记录" tabindex="0"></div>
       <form id="composer" class="composer">
         <div class="composer-box">
@@ -75,9 +79,8 @@
         </div>
       </form>
     </section>
-    <section id="reports" class="reports" aria-label="Agent 交班汇报" hidden></section>
+    <section id="reports" class="reports" aria-label="Agent 跟进会话" hidden></section>
   </main>
-  <dialog id="viewer" class="viewer"><div><button class="viewer-close" type="button" aria-label="关闭图片"><span data-icon="close"></span></button><img id="full-photo" alt=""><p id="photo-caption"></p></div></dialog>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

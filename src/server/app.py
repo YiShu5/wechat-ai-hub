@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from src.reader import WeChatReader
@@ -155,11 +156,12 @@ def create_app(
 
     @app.post("/api/handoff")
     async def handoff(body: HandoffRequest) -> HandoffResult:
+        mode = None if body.mode == "manual" else body.mode
         async with hub.writes:
-            if await run_in_threadpool(hub.store.handoff, body.talker, body.mode):
+            if await run_in_threadpool(hub.store.handoff, body.talker, mode):
                 hub.clock.bump()
             return HandoffResult(
-                version=hub.clock.version, ai_following=True, handoff_mode=body.mode
+                version=hub.clock.version, ai_following=mode is not None, handoff_mode=mode
             )
 
     @app.post("/api/mock/message")
@@ -176,6 +178,7 @@ def create_app(
             message=Message.model_validate(message, from_attributes=True),
         )
 
+    app.mount("/", StaticFiles(directory=PROJECT_ROOT / "web", html=True), name="web")
     return app
 
 

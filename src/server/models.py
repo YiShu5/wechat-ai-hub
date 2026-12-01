@@ -20,7 +20,7 @@ class SendRequest(BaseModel):
 
 class HandoffRequest(BaseModel):
     talker: Identifier
-    mode: HandoffMode
+    mode: HandoffMode | Literal["manual"]
 
 
 class MockRequest(BaseModel):
@@ -83,7 +83,7 @@ class SendResult(BaseModel):
 class HandoffResult(BaseModel):
     version: int
     ai_following: bool
-    handoff_mode: HandoffMode
+    handoff_mode: HandoffMode | None
 
 
 class MockResult(BaseModel):

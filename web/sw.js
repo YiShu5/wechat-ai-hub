@@ -1,13 +1,10 @@
 const scope = self.registration.scope;
 const cachePrefix = `wechat-hub:${scope}:`;
-const cacheName = cachePrefix + "v1";
+const cacheName = cachePrefix + "v2";
 const shellFiles = [
-  "index.html", "styles.css", "app.js", "icons.js", "mock.js", "manifest.webmanifest",
+  "index.html", "styles.css", "app.js", "api.js", "icons.js", "manifest.webmanifest",
   "icons/mark.svg", "icons/icon-192.png", "icons/icon-512.png",
-  "icons/maskable-512.png", "icons/apple-touch-icon.png",
-  "assets/lin.jpg", "assets/self.jpg", "assets/mountain.jpg", "assets/studio.jpg",
-  "assets/chen.jpg", "assets/coast.jpg", "assets/cat.jpg", "assets/leaf.jpg",
-  "assets/city.jpg", "assets/lake.jpg"
+  "icons/maskable-512.png", "icons/apple-touch-icon.png", "assets/self.jpg"
 ];
 const shellUrls = new Set(shellFiles.map(file => new URL(file, scope).href));
 const entryUrl = new URL("index.html", scope).href;
@@ -28,7 +25,7 @@ self.addEventListener("activate", event => {
   })());
 });
 
-// Prefer live files during development. Only the bundled UI and mock photos go offline.
+// Only static UI files use the offline cache. API traffic goes directly to FastAPI.
 self.addEventListener("fetch", event => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);

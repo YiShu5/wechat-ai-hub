@@ -2,7 +2,7 @@
   "id": "./",
   "name": "微信协作台",
   "short_name": "微信协作台",
-  "description": "集中查看微信会话与 AI 交班汇报",
+  "description": "查看微信会话、回复消息和管理 AI 跟进",
   "lang": "zh-CN",
   "start_url": "./",
   "scope": "./",

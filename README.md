@@ -31,7 +31,7 @@ wechat-ai-hub/
 
 ## 启动本地服务
 
-在 Mac 上进入项目根目录，执行 `uv run --locked python -m src.server`。服务以单进程监听 `127.0.0.1:8000`，所有网页共享同一个版本号。启动后可以在 [本机接口文档](http://127.0.0.1:8000/docs) 直接试请求。
+在 Mac 上进入项目根目录，执行 `uv run --locked python -m src.server`，然后打开[微信协作台](http://127.0.0.1:8000/)。同一个 FastAPI 进程提供网页和 API，所有客户端共享一个版本号。接口参数和响应格式可查看[本机接口文档](http://127.0.0.1:8000/docs)。
 
 启动时会检查项目根目录的 `keys.json`。缺少文件就载入中文演示会话，模拟来信、工单和转交状态会在重启时重置。有密钥文件则使用 Reader 读取微信快照，按账号把工单和转交状态保存在本机的 `tickets/` 下。`GET /api/sessions` 响应中的 `mode` 会显示 `mock` 或 `live`。
 
@@ -40,28 +40,20 @@ wechat-ai-hub/
 | `GET /api/sessions` | 返回最近会话、版本号及每个会话的 `ai_following` 和 `handoff_mode`。取 `username` 作为后续请求的 `talker`。 |
 | `GET /api/messages?talker=filehelper` | 返回最近消息，从旧到新排列。两个列表接口均支持 `limit`（1–200），会话默认 50 条，消息默认 30 条。 |
 | `GET /api/poll?since=版本号` | 版本已变就立即返回 `changed=true`。版本相同就等到有变化，空等 25 秒会返回原版本及 `changed=false`。 |
-| `POST /api/send` | JSON 传 `talker`、`content` 和客户端生成的 `cid`。返回的工单和消息列表里的待发记录共用这个 `cid`，前端可用它合并本地气泡。重试沿用原 `cid`；若改了收件人或正文，接口返回 409。 |
-| `POST /api/handoff` | JSON 传 `talker` 和 `mode`。`send1` 表示交给 AI 后需要发首句，`no_send1` 表示等待对方来信。两者都会标记 AI 跟进中。 |
+| `POST /api/send` | JSON 传 `talker`、`content` 和客户端生成的 `cid`。网页先显示本地气泡，再按 `cid` 合并工单回执和消息列表。重试沿用原 `cid`。用同一 `cid` 更改收件人或正文会返回 409。 |
+| `POST /api/handoff` | JSON 传 `talker` 和 `mode`。「发1」用 `send1`，「不发1」用 `no_send1`，两者均开启 AI 跟进，分别表示需要发首句和等待对方来信。「切回人工」用 `manual` 结束跟进，返回 `ai_following=false` 和 `handoff_mode=null`。 |
 | `POST /api/mock/message` | Mock 模式下，空请求会给文件传输助手加一条模拟来信。也可以用 JSON 指定已有演示会话的 `talker` 和 `content`。 |
 
 这一阶段，`queued` 表示工单已受理。实际代发和 AI 首句分别留给后续 RPA 和 Agent 处理。
 
 ### 亲手试一次长轮询
 
-保持服务运行，在另一个终端执行下面两行。第二行会挂起，等待有变化。
-
-```sh
-version=$(curl -fsS http://127.0.0.1:8000/api/sessions | uv run python -c 'import json, sys; print(json.load(sys.stdin)["version"])')
-curl -sS "http://127.0.0.1:8000/api/poll?since=$version"
-```
-
-在 25 秒内，从第三个终端触发一条演示来信。等待中的终端会收到新版本；再取消息列表就能看到刚才的正文。
+在 Mock 模式下，打开网页并选中「文件传输助手」，在终端执行下面的命令。聊天区会自动出现刚注入的消息，会话列表也会同步更新。
 
 ```sh
 curl -sS -X POST http://127.0.0.1:8000/api/mock/message
-curl -sS 'http://127.0.0.1:8000/api/messages?talker=filehelper&limit=1'
 ```
 
-网页接入时，先读列表，再用**该次读取返回的版本**发起长轮询。有变化就重新读列表，无变化就继续等。服务端在读取快照前记下版本，因此读到一半时到达的来信也能在下一轮被发现。
+网页用会话快照的版本发起长轮询。服务端在读取快照前记下版本，消息在读取期间到达也能唤醒后续轮询。收到变更后网页重新读取会话列表和当前聊天记录，空等 25 秒则续开下一轮。
 
 运行全套测试可执行 `uv run --locked python -m unittest discover -s tests -v`。真实读取与文件通知的测试使用临时生成的加密库。
