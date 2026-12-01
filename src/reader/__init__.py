@@ -25,13 +25,34 @@ from src.reader.snapshot import (
     discover_wechat_db_dirs,
     with_snapshot_retry,
 )
+from src.reader.watcher import (
+    WalChangeEvent,
+    WalWatcher,
+    find_latest_message_wal,
+    find_wal_watch_targets,
+)
+from src.reader.wechat_reader import (
+    ChatMessage,
+    Contact,
+    KeysNotFoundError,
+    SessionSummary,
+    WeChatReader,
+    message_table_name,
+)
 
 __all__ = [
+    "ChatMessage",
     "CipherError",
+    "Contact",
     "DEFAULT_KEY_CACHE",
     "DbSnapshot",
     "KeyCache",
+    "KeysNotFoundError",
+    "SessionSummary",
     "SnapshotError",
+    "WalChangeEvent",
+    "WalWatcher",
+    "WeChatReader",
     "ZSTD_MAGIC",
     "clonefile",
     "compress_zstd",
@@ -39,9 +60,12 @@ __all__ = [
     "decode_message_content",
     "decompress_zstd",
     "discover_wechat_db_dirs",
+    "find_latest_message_wal",
+    "find_wal_watch_targets",
     "hex_column_expr",
     "is_zstd_compressed",
     "load_keys_file",
+    "message_table_name",
     "open_encrypted_snapshot",
     "query_encrypted_db",
     "read_db_salt",
