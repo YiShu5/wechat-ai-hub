@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints
 
 from src.reader import SessionSummary
+from src.rpa.ticket import TicketStatus
 
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Content = Annotated[str, Field(pattern=r"\S")]
@@ -39,7 +40,7 @@ class Ticket(BaseModel):
     talker: str
     content: str
     cid: str
-    status: Literal["queued"]
+    status: TicketStatus
     timestamp: int
 
 
@@ -56,7 +57,7 @@ class Message(BaseModel):
     source_db: str | None = None
     cid: str | None = None
     ticket_id: int | None = None
-    status: Literal["recorded", "queued"] = "recorded"
+    status: Literal["recorded"] | TicketStatus = "recorded"
 
 
 class PollResult(BaseModel):

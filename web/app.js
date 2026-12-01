@@ -74,7 +74,11 @@ function dateLabel(date) {
 
 function receipt(message) {
   if (!message.is_from_me) return '';
-  const labels = { sending: '提交中', queued: '已排队', recorded: '已记录', failed: '提交未确认' };
+  const labels = {
+    sending: '提交中', queued: '已排队', taken: '处理中', recorded: '已记录',
+    blocked: '已拦截', dry_run: '演练通过', unconfirmed: '发送未确认，请人工核对',
+    delivered: '已送达', failed: '提交未确认',
+  };
   const retry = message.status === 'failed' ? `<button type="button" data-retry="${escape(message.cid)}">重试</button>` : '';
   return `<span class="receipt">${icon(message.status === 'recorded' ? 'checks' : 'clock', 13)}${labels[message.status]}${retry}</span>`;
 }
