@@ -159,7 +159,17 @@ def open_encrypted_snapshot(
     """
     cache = key_cache or DEFAULT_KEY_CACHE
     salt = read_db_salt(snap.db_path)
-    pragma_key = cache.build_pragma_key(raw_key_hex, salt)
+    if raw_key_hex.startswith("enc:"):
+        # 预派生的「每库页密钥」（来自运行态内存扫描 x'<页密钥><salt>'）：
+        # 直接用 x'<页密钥><salt>' 交给 SQLCipher4，跳过 256000 轮 PBKDF2。
+        enc_key_hex = raw_key_hex[4:].strip().lower()
+        if len(enc_key_hex) != WECHAT4_KEY_LEN * 2 or any(
+            c not in "0123456789abcdef" for c in enc_key_hex
+        ):
+            raise CipherError("enc: 预派生密钥必须是 64 位十六进制（32 字节页密钥）")
+        pragma_key = f"x'{enc_key_hex}{salt.hex()}'"
+    else:
+        pragma_key = cache.build_pragma_key(raw_key_hex, salt)
 
     conn = sqlcipher3.connect(str(snap.db_path))
     try:

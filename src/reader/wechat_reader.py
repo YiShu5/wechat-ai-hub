@@ -114,6 +114,9 @@ def _normalize_keys_dict(raw_data: Any) -> dict[str, str]:
     for k, v in source.items():
         if isinstance(v, str):
             normalized[str(k)] = v.strip()
+        elif isinstance(v, dict) and isinstance(v.get("enc_key"), str):
+            # 来自内存扫描的「每库预派生页密钥」：加 enc: 前缀，open 时直接用、跳过 PBKDF
+            normalized[str(k)] = "enc:" + v["enc_key"].strip()
         elif isinstance(v, dict) and isinstance(v.get("key"), str):
             normalized[str(k)] = v["key"].strip()
     return normalized
