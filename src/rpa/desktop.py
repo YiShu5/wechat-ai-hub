@@ -127,7 +127,7 @@ class MacDesktop:
         import AppKit
         import Quartz as q
 
-        app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+        app = _frontmost_app()
         if app is None or app.bundleIdentifier() != "com.tencent.xinWeChat":
             raise DesktopBlocked("微信没有位于前台")
         rows = q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, q.kCGNullWindowID)
@@ -379,6 +379,60 @@ class MacDesktop:
         self._check_draft(frame, content)
         # 粘贴后输入框保有焦点，光标在草稿末尾闪烁。
         self._click(window, self.layout.send_button, frame, checkpoint, before_click, allow_caret=True)
+
+
+WECHAT_BUNDLE = "com.tencent.xinWeChat"
+
+
+def _frontmost_app():
+    """当前前台应用。NSWorkspace 靠主线程 run loop 上的通知刷新这个值；常驻进程不跑
+    run loop 就会一直读到启动时的旧值，所以每次读之前先处理积压的通知。"""
+    import AppKit
+    import Foundation
+
+    Foundation.NSRunLoop.currentRunLoop().runUntilDate_(
+        Foundation.NSDate.dateWithTimeIntervalSinceNow_(0.02))
+    return AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+
+
+def _open_bundle(bundle: str) -> None:
+    """经 LaunchServices 前置应用（同点程序坞图标）。新版 macOS 会忽略后台进程的
+    activateWithOptions_ 请求，open 不受此限，也不需要额外权限。"""
+    import subprocess
+
+    subprocess.run(["/usr/bin/open", "-b", bundle], check=False, timeout=10,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def activate_wechat(timeout: float = 3.0):
+    """把微信切到前台（不产生键鼠事件），返回原先在前台的其他应用，供事后切回。"""
+    import AppKit
+
+    previous = _frontmost_app()
+    if previous is not None and previous.bundleIdentifier() == WECHAT_BUNDLE:
+        return None
+    if not AppKit.NSRunningApplication.runningApplicationsWithBundleIdentifier_(WECHAT_BUNDLE):
+        raise DesktopBlocked("微信没有在运行")
+    _open_bundle(WECHAT_BUNDLE)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        front = _frontmost_app()
+        if front is not None and front.bundleIdentifier() == WECHAT_BUNDLE:
+            time.sleep(0.4)  # 等窗口完成前置
+            return previous
+        time.sleep(0.05)
+    raise DesktopBlocked("无法把微信切到前台")
+
+
+def restore_front(previous) -> None:
+    """代发结束后切回原来的应用；用户已自己切走时不动。"""
+    import AppKit
+
+    if previous is None or previous.isTerminated() or previous.bundleIdentifier() is None:
+        return
+    front = _frontmost_app()
+    if front is not None and front.bundleIdentifier() == WECHAT_BUNDLE:
+        _open_bundle(previous.bundleIdentifier())
 
 
 def _global_click(q, events, before_press, checkpoint) -> None:

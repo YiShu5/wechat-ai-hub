@@ -98,6 +98,10 @@ class IdleGate:
             raise RuntimeError("无法读取有效的 HID 空闲时长")
         return seconds
 
+    def is_idle(self) -> bool:
+        """键鼠是否已连续空闲够久。常驻执行器在领取工单前用它等待，不占用工单。"""
+        return self._idle() >= self._threshold
+
     def wait(self) -> Callable[..., None]:
         """等待连续空闲，返回绑定此轮基线的检查函数。发现干预后本轮不得继续。
 

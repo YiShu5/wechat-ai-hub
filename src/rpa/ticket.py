@@ -152,6 +152,11 @@ class TicketQueue:
             (self.directory / f"{ticket_id}.taken").unlink()
             _sync_dir(self.directory)
 
+    def has_queued(self) -> bool:
+        """只读窥视：是否有待领取的工单。常驻执行器据此决定要不要等用户停手。"""
+        with self.store.transaction() as db:
+            return db.execute("SELECT 1 FROM tickets WHERE status = 'queued' LIMIT 1").fetchone() is not None
+
     def run_one(self, execute: Callable[[dict[str, Any]], FinalStatus]) -> dict[str, Any] | None:
         """处理至多一张工单。另一执行器正在工作或队列为空时返回 None。"""
         with self._worker_lock() as owned:

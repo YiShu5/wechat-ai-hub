@@ -1,20 +1,23 @@
-"""从本机服务的账号队列领取一张工单，默认只读演练。
+"""从本机服务的账号队列领取工单，默认只读演练一张。
 
 真发（--execute）时程序自己 ⌘F 搜收件人打开聊天。默认只发文件传输助手和 --test-session；
 加 --any-contact 才对联系人/群聊开放（公众号与系统账号始终拒绝）。
+加 --watch 常驻：有工单就等键鼠空闲、切到微信处理、再切回原应用（需同时 --execute）。
 """
 
 import argparse
 import json
 import logging
+import signal
 from contextlib import closing
 from pathlib import Path
 
 from src.reader import WeChatReader
-from src.rpa.desktop import Layout, MacDesktop
+from src.rpa.desktop import Layout, MacDesktop, activate_wechat, restore_front
 from src.rpa.idle_gate import IdleGate
 from src.rpa.sender import Sender
 from src.rpa.ticket import TicketQueue
+from src.rpa.worker import run_forever
 from src.server.store import Store
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -31,9 +34,12 @@ def main() -> None:
     mode.add_argument("--dry-run", dest="dry_run", action="store_true", help="只核对手动预填的草稿（默认）")
     mode.add_argument("--execute", dest="dry_run", action="store_false", help="对本次工单启用实际输入和点击")
     parser.set_defaults(dry_run=True)
+    parser.add_argument("--watch", action="store_true", help="常驻处理队列，直到收到停止信号")
     parser.add_argument("--keys-path", type=Path, default=PROJECT_ROOT / "keys.json")
     parser.add_argument("--db-storage-dir", type=Path, help="和本地服务相同的账号 db_storage 路径")
     args = parser.parse_args()
+    if args.watch and args.dry_run:
+        parser.error("--watch 只用于真发，请同时指定 --execute")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     # 拦截原因另存一份到本机（tickets/ 不进 Git）；日志只含工单号与原因，不含正文。
     log_file = logging.FileHandler(PROJECT_ROOT / "tickets" / "rpa.log", encoding="utf-8")
@@ -45,13 +51,22 @@ def main() -> None:
             raise ValueError("同一个测试会话只能配置一次")
         reader = WeChatReader(db_storage_dir=args.db_storage_dir, keys_path=args.keys_path)
         reader.load_keys()
+        gate = IdleGate()
         sender = Sender(
-            reader, MacDesktop(layout, reader.db_storage_dir), IdleGate(),
+            reader, MacDesktop(layout, reader.db_storage_dir), gate,
             test_sessions=dict(args.test_session), any_contact=args.any_contact,
             dry_run=args.dry_run,
         )
         with closing(Store(Store.account_path(PROJECT_ROOT / "tickets", reader.db_storage_dir))) as store:
-            ticket = TicketQueue(store).run_one(sender.execute)
+            queue = TicketQueue(store)
+            if args.watch:
+                stopping = []
+                # launchd/kill 发 SIGTERM：做完手上这张再退出，不在半途丢下工单。
+                signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+                run_forever(queue, sender.execute, gate, activate=activate_wechat,
+                            restore=restore_front, should_stop=lambda: bool(stopping))
+                return
+            ticket = queue.run_one(sender.execute)
     except (OSError, TypeError, ValueError, RuntimeError) as exc:
         parser.exit(1, f"{exc}\n")
     if ticket is None:

@@ -18,6 +18,14 @@ class TicketQueueTests(unittest.TestCase):
         self.store = self.enterContext(closing(Store(self.path)))
         self.queue = TicketQueue(self.store)
 
+    def test_has_queued_peeks_without_claiming(self):
+        self.assertFalse(self.queue.has_queued())
+        ticket, _ = self.store.enqueue("filehelper", "文本", "peek")
+        self.assertTrue(self.queue.has_queued())
+        self.assertTrue((self.queue.directory / f"{ticket['ticket_id']}.queued").exists())
+        self.queue.run_one(lambda claim: "blocked")
+        self.assertFalse(self.queue.has_queued())
+
     def test_claim_and_terminal_receipt_are_idempotent_even_on_http_retry(self):
         for status in ("delivered", "unconfirmed", "blocked", "dry_run"):
             with self.subTest(status=status):
