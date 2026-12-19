@@ -8,15 +8,16 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from src.rpa.vision import (
-    DesktopBlocked, Recognizer, blank_editor, green_button, read_exact, read_title, recognize, title_margins,
+    DesktopBlocked, Recognizer, blank_editor, green_button, placeholder_only, read_exact, read_title, recognize,
+    title_margins,
 )
 
 Rect = tuple[int, int, int, int]
 Point = tuple[float, float]
-Checkpoint = Callable[[], None]
+Checkpoint = Callable[..., None]
 
 
 @dataclass(frozen=True)
@@ -193,32 +194,62 @@ class MacDesktop:
         self._check_draft(frame, content)
         self._guard(window, self.layout.send_button, checkpoint)
 
-    def _unchanged(self, window, frame, checkpoint):
-        """Pin the visual evidence across OCR latency. A changing caret can conservatively block."""
+    def _unchanged(self, window, frame, checkpoint, *, allow_caret=False):
+        """Pin the visual evidence across OCR latency.
+
+        Title and button must match pixel for pixel. Once the composer has focus its caret
+        blinks, so with allow_caret the composer may differ only inside one caret-wide column.
+        """
         latest = self._capture(window)
-        for rect in (self.layout.title, self.layout.composer, self.layout.send_button):
+        for rect in (self.layout.title, self.layout.send_button):
             if self.layout.crop(latest, rect) != self.layout.crop(frame, rect):
                 raise DesktopBlocked("核对期间标题、输入框或按钮发生变化")
+        caret = round(2 * frame.width / self.layout.window_size[0]) if allow_caret else 0
+        changed = ImageChops.difference(
+            self.layout.crop(latest, self.layout.composer).convert("RGB"),
+            self.layout.crop(frame, self.layout.composer).convert("RGB"),
+        ).getbbox()
+        if changed is not None and changed[2] - changed[0] > caret:
+            raise DesktopBlocked("核对期间标题、输入框或按钮发生变化")
         checkpoint()
 
-    def _click(self, window, rect, frame, checkpoint, before_click):
+    def _click(self, window, rect, frame, checkpoint, before_click, *, allow_caret=False):
         import Quartz as q
 
         private = _event_source(q)
-        events = _mouse_events(window, window.center(rect), private)
+        point = window.center(rect)
+        events = _click_events(point, private)
         self._account(window)
-        self._unchanged(window, frame, checkpoint)
+        self._unchanged(window, frame, checkpoint, allow_caret=allow_caret)
         self._guard(window, rect, checkpoint)
-        before_click()
-        for event in events:
-            q.CGEventPostToPid(window.pid, event)
+
+        def still_on_target():
+            # 指针移过去后、按下之前再做一次命中测试：最上层仍是这个微信窗口才按。
+            front, rows = self._front()
+            if front != window:
+                raise DesktopBlocked("微信前台窗口已改变")
+            _hit(rows, point, window)
+            before_click()  # 自此无法证明没有按下
+
+        home = q.CGEventGetLocation(q.CGEventCreate(None))
+        try:
+            _post_click(events, still_on_target)
+        finally:
+            # 全局点击会真的移动光标；点完放回原处。
+            q.CGWarpMouseCursorPosition(home)
+            q.CGAssociateMouseAndMouseCursorPosition(True)
+        # 等系统把本次点击与光标归位产生的事件计完，再按「一次自身点击」核对并换基线；
+        # 否则迟到的计数会落进下一次普通复查，被误判成真人输入。
+        time.sleep(0.2)
+        checkpoint(own_click=True)
 
     def prepare(self, window, expected_title, content, checkpoint) -> None:
         import Quartz as q
 
         frame = self._frame(window, expected_title, checkpoint)
-        self._require_empty(frame)
-        self._click(window, self.layout.composer, frame, checkpoint, lambda: None)
+        # 输入框可能已带着焦点（上一次点过），空输入框里那根闪烁光标不算草稿。
+        self._require_empty(frame, allow_caret=True)
+        self._click(window, self.layout.composer, frame, checkpoint, lambda: None, allow_caret=True)
         frame = self._frame(window, expected_title, checkpoint)
         self._require_empty(frame, allow_caret=True)
         private = _event_source(q)
@@ -227,7 +258,7 @@ class MacDesktop:
         self._account(window)
         self._guard(window, self.layout.composer, checkpoint)
         with _clipboard(content) as clipboard_unchanged:
-            self._unchanged(window, frame, checkpoint)
+            self._unchanged(window, frame, checkpoint, allow_caret=True)
             self._guard(window, self.layout.composer, checkpoint)
             if not clipboard_unchanged():
                 raise DesktopBlocked("粘贴前剪贴板已变化")
@@ -249,35 +280,49 @@ class MacDesktop:
         editor = self.layout.crop(frame, self.layout.composer)
         scale = frame.width / self.layout.window_size[0]
         button = self.layout.crop(frame, self.layout.send_button)
-        if (not blank_editor(editor, round(2 * scale) if allow_caret else 0)
-                or green_button(button) or not read_exact(button, "发送", self.reader)):
+        caret = round(2 * scale) if allow_caret else 0
+        empty = blank_editor(editor, caret) or placeholder_only(editor, caret, self.reader)
+        if not empty or green_button(button) or not read_exact(button, "发送", self.reader):
             raise DesktopBlocked("输入框已有草稿或发送控件无法确认")
 
     def send(self, window, expected_title, content, checkpoint, before_click) -> None:
         frame = self._frame(window, expected_title, checkpoint)
         self._check_draft(frame, content)
-        self._click(window, self.layout.send_button, frame, checkpoint, before_click)
+        # 粘贴后输入框保有焦点，光标在草稿末尾闪烁。
+        self._click(window, self.layout.send_button, frame, checkpoint, before_click, allow_caret=True)
 
 
-def _mouse_events(window: Window, point: Point, source):
-    import AppKit as a
+def _click_events(point: Point, source):
+    """Move, press and release at one global point, like a person's click.
+
+    WeChat 4.x (Qt) ignores clicks synthesized from NSEvent and posted to its pid: the
+    pointer must really arrive first, with system-assigned timestamps.
+    """
     import Quartz as q
 
-    # NSEvent carries the destination window number. Quartz location uses global, top-down points.
-    local = (point[0] - window.origin[0], window.size[1] - (point[1] - window.origin[1]))
+    where = q.CGPointMake(*point)
     events = []
-    for kind in (a.NSEventTypeLeftMouseDown, a.NSEventTypeLeftMouseUp):
-        raw = a.NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
-            kind, local, 0, time.monotonic(), window.number, None, 1, 1, 1.0,
-        )
-        event = q.CGEventCreateCopy(raw.CGEvent())
-        q.CGEventSetSource(event, source)
-        q.CGEventSetLocation(event, point)
-        q.CGEventSetIntegerValueField(event, q.kCGMouseEventWindowUnderMousePointer, window.number)
-        if a.NSEvent.eventWithCGEvent_(event).windowNumber() != window.number:
-            raise DesktopBlocked("点击事件无法绑定到指定窗口")
+    for kind in (q.kCGEventMouseMoved, q.kCGEventLeftMouseDown, q.kCGEventLeftMouseUp):
+        event = q.CGEventCreateMouseEvent(source, kind, where, q.kCGMouseButtonLeft)
+        if event is None:
+            raise DesktopBlocked("无法创建点击事件")
+        q.CGEventSetIntegerValueField(event, q.kCGMouseEventClickState, 1)
         events.append(event)
     return events
+
+
+def _post_click(events, before_press) -> None:
+    """Post globally with human pauses. before_press re-checks the target after the move."""
+    import Quartz as q
+
+    move, down, up = events
+    q.CGEventPost(q.kCGHIDEventTap, move)
+    time.sleep(0.1)
+    before_press()
+    q.CGEventPost(q.kCGHIDEventTap, down)
+    time.sleep(0.08)
+    q.CGEventPost(q.kCGHIDEventTap, up)
+    time.sleep(0.05)
 
 
 def _paste_events(window: Window, source):

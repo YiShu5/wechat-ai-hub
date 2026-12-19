@@ -144,6 +144,44 @@ def green_button(image: Image.Image) -> bool:
     return True
 
 
+# 输入框获得焦点但没有内容时，微信显示的灰色占位提示（不是草稿）。
+# 文案随最近使用的指点设备变化：触控板或鼠标（程序的全局点击会让它显示「鼠标」）。
+COMPOSER_PLACEHOLDERS = ("长按触控板 语音输入", "长按鼠标 语音输入")
+# 占位提示是暗灰字（实测与背景亮度差约 45），正常文字约 224。超过此值一律视为真文字。
+_PLACEHOLDER_MAX_CONTRAST = 120
+
+
+def placeholder_only(
+    image: Image.Image, caret_width: int = 0, reader: Recognizer = recognize,
+    placeholders: tuple[str, ...] = COMPOSER_PLACEHOLDERS,
+) -> bool:
+    """输入框里只有微信的灰色占位提示（可带一根闪烁光标）时返回 True。
+
+    两个条件同时满足才算空：除光标外没有任何高对比度像素；读出的文字去掉空格后
+    与某条占位提示完全一致。低置信度读数同样只接受完全一致。
+    """
+    rgb = image.convert("RGB")
+    background = rgb.getpixel((rgb.width - 1, rgb.height - 1))
+    diff = ImageChops.difference(rgb, Image.new("RGB", rgb.size, background)).convert("L")
+    bright = diff.point(lambda v: 255 if v > _PLACEHOLDER_MAX_CONTRAST else 0).getbbox()
+    if bright is not None:
+        if bright[2] - bright[0] > caret_width:
+            return False
+        rgb = rgb.copy()
+        rgb.paste(background, bright)
+    if diff.getbbox() is None:
+        return False
+    wanted = {p.replace(" ", "") for p in placeholders}
+
+    def matches(lines: list[str]) -> bool:
+        return len(lines) == 1 and lines[0].replace(" ", "") in wanted
+
+    try:
+        return matches(_read_scaled(rgb, reader, (4, 2, 1)))
+    except LowConfidence as exc:
+        return any(matches(r) for r in exc.readings if r)
+
+
 def blank_editor(image: Image.Image, caret_width: int = 0) -> bool:
     """Require a plain, empty editor. Frames, thumbnails and existing text block input."""
     rgb = image.convert("RGB")
