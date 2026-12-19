@@ -1,4 +1,4 @@
-"""macOS adapter for a manually selected WeChat conversation and calibrated window."""
+"""macOS adapter: open a WeChat conversation by search, verify it and act in a calibrated window."""
 
 import threading
 import time
@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
+from src.rpa.search import BoxReader, pick_result, recognize_boxes
 from src.rpa.vision import (
     DesktopBlocked, Recognizer, blank_editor, green_button, placeholder_only, read_exact, read_title, recognize,
     title_margins,
@@ -18,6 +19,9 @@ from src.rpa.vision import (
 Rect = tuple[int, int, int, int]
 Point = tuple[float, float]
 Checkpoint = Callable[..., None]
+
+
+TITLE_LEFT_SLACK = 10
 
 
 @dataclass(frozen=True)
@@ -41,8 +45,10 @@ class Layout:
                 raise ValueError("校准区域必须在窗口内")
         if self.title[3] > self.composer[1] or self.composer[3] > self.send_button[1]:
             raise ValueError("标题、正文输入区和发送按钮必须自上而下分开")
-        for rect in (self.title, self.send_button):
-            if rect[0] < self.composer[0] or rect[2] > self.composer[2]:
+        # 标题文字紧贴聊天栏左缘（比输入框边框还靠左），标题区左端可放宽到输入框左侧
+        # TITLE_LEFT_SLACK 点以内，仍在同一聊天栏里，否则左侧留白核对放不下。
+        for rect, slack in ((self.title, TITLE_LEFT_SLACK), (self.send_button, 0)):
+            if rect[0] < self.composer[0] - slack or rect[2] > self.composer[2]:
                 raise ValueError("标题与发送按钮必须位于同一聊天正文栏内")
 
     def crop(self, frame: Image.Image, rect: Rect) -> Image.Image:
@@ -105,10 +111,12 @@ def _await_capture(start):
 
 
 class MacDesktop:
-    def __init__(self, layout: Layout, db_storage_dir: Path, *, reader: Recognizer = recognize):
+    def __init__(self, layout: Layout, db_storage_dir: Path, *, reader: Recognizer = recognize,
+                 box_reader: BoxReader = recognize_boxes):
         self.db_storage_dir = db_storage_dir
         self.layout = layout
         self.reader = reader
+        self.box_reader = box_reader
 
     def _account(self, window):
         from src.rpa.account import require_account
@@ -231,17 +239,98 @@ class MacDesktop:
             _hit(rows, point, window)
             before_click()  # 自此无法证明没有按下
 
-        home = q.CGEventGetLocation(q.CGEventCreate(None))
+        _global_click(q, events, still_on_target, checkpoint)
+
+    def open_chat(self, query: str, label: str, expected_title: str, checkpoint: Checkpoint) -> Window:
+        """⌘F 搜 query，点结果弹窗里会话分栏中唯一名为 label 的一行，再核对聊天标题。
+
+        当前已是目标聊天就不搜索。永远不按回车（回车执行的是搜一搜联想词）。名字只粘贴
+        进搜索框：粘贴后当前聊天的输入框必须仍为空，否则说明搜索框没打开，立刻中止。
+        """
+        import Quartz as q
+
+        window, _ = self._front()
+        self._account(window)
         try:
-            _post_click(events, still_on_target)
+            self._frame(window, expected_title, checkpoint)
+            return window
+        except DesktopBlocked:
+            pass
+        self._require_empty(self._capture(window), allow_caret=True)
+        private = _event_source(q)
+        existing = {row["kCGWindowNumber"] for row in _owned_rows(q, window.pid)}
+        opened = False
+        try:
+            self._guard(window, self.layout.title, checkpoint)
+            _post_keys(q, window, _key_events(window, private, 3, "f", command=True))
+            opened = True
+            time.sleep(0.5)
+            with _clipboard(query) as clipboard_unchanged:
+                self._guard(window, self.layout.title, checkpoint)
+                if not clipboard_unchanged():
+                    raise DesktopBlocked("搜索前剪贴板已变化")
+                _post_keys(q, window, _paste_events(window, private))
+                popup, layer = self._wait_popup(q, window, existing, checkpoint)
+            self._require_empty(self._capture(window), allow_caret=True)
+            shot = self._capture(popup)
+            scale = shot.width / popup.size[0]
+            x0, y0, x1, y1 = pick_result(self.box_reader(shot), label)
+            point = (popup.origin[0] + (x0 + x1) / 2 / scale, popup.origin[1] + (y0 + y1) / 2 / scale)
+
+            def still_on_result():
+                front, _ = self._front()
+                if front != window:
+                    raise DesktopBlocked("微信前台窗口已改变")
+                _hit_popup(_screen_rows(q), point, popup, layer)
+
+            self._account(window)
+            checkpoint()
+            still_on_result()
+            _global_click(q, _click_events(point, private), still_on_result, checkpoint)
+            opened = False  # 点中结果后弹窗自行关闭
         finally:
-            # 全局点击会真的移动光标；点完放回原处。
-            q.CGWarpMouseCursorPosition(home)
-            q.CGAssociateMouseAndMouseCursorPosition(True)
-        # 等系统把本次点击与光标归位产生的事件计完，再按「一次自身点击」核对并换基线；
-        # 否则迟到的计数会落进下一次普通复查，被误判成真人输入。
-        time.sleep(0.2)
-        checkpoint(own_click=True)
+            if opened:
+                _post_keys(q, window, _key_events(window, private, 53, "\x1b"))  # Esc 收起搜索
+        time.sleep(0.8)
+        window, _ = self._front()
+        self._frame(window, expected_title, checkpoint)
+        return window
+
+    def _wait_popup(self, q, window, existing, checkpoint):
+        """粘贴后新出现、层级高于普通窗口、落在主窗口内的微信窗口就是结果弹窗。"""
+        wx, wy = window.origin
+        ww, wh = window.size
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            time.sleep(0.1)
+            found = []
+            for row in _owned_rows(q, window.pid):
+                if row["kCGWindowNumber"] in existing or row.get("kCGWindowLayer", 0) <= 0:
+                    continue
+                win = _window(row)
+                x, y = win.origin
+                if wx <= x and wy <= y and x + win.size[0] <= wx + ww and y + win.size[1] <= wy + wh:
+                    found.append((win, row["kCGWindowLayer"]))
+            if found:
+                number = max(found, key=lambda item: item[0].size[0] * item[0].size[1])[0].number
+                return self._settled_popup(q, window, number, checkpoint)
+        raise DesktopBlocked("没有等到搜索结果弹窗")
+
+    def _settled_popup(self, q, window, number, checkpoint):
+        """结果分批加载，弹窗会长高：连续两次读到相同位置和大小才算稳定。"""
+        previous = None
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            time.sleep(0.4)
+            checkpoint()
+            rows = [r for r in _owned_rows(q, window.pid) if r["kCGWindowNumber"] == number]
+            if not rows:
+                raise DesktopBlocked("搜索结果弹窗已关闭")
+            current = (_window(rows[0]), rows[0].get("kCGWindowLayer", 0))
+            if current == previous:
+                return current
+            previous = current
+        raise DesktopBlocked("搜索结果弹窗一直在变化")
 
     def prepare(self, window, expected_title, content, checkpoint) -> None:
         import Quartz as q
@@ -292,6 +381,65 @@ class MacDesktop:
         self._click(window, self.layout.send_button, frame, checkpoint, before_click, allow_caret=True)
 
 
+def _global_click(q, events, before_press, checkpoint) -> None:
+    home = q.CGEventGetLocation(q.CGEventCreate(None))
+    try:
+        _post_click(events, before_press)
+    finally:
+        # 全局点击会真的移动光标；点完放回原处。
+        q.CGWarpMouseCursorPosition(home)
+        q.CGAssociateMouseAndMouseCursorPosition(True)
+    # 等系统把本次点击与光标归位产生的事件计完，再按「一次自身点击」记账。
+    time.sleep(0.2)
+    checkpoint(own_click=True)
+
+
+def _screen_rows(q):
+    return q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, q.kCGNullWindowID) or ()
+
+
+def _owned_rows(q, pid):
+    return [row for row in _screen_rows(q) if row["kCGWindowOwnerPID"] == pid]
+
+
+def _hit_popup(rows, point: Point, popup: Window, layer: int) -> None:
+    """该点最上层（忽略更高的系统层与透明层）必须就是结果弹窗。"""
+    for row in rows:
+        if row["kCGWindowAlpha"] == 0 or not 0 <= row.get("kCGWindowLayer", 0) <= layer:
+            continue
+        win = _window(row)
+        x, y = win.origin
+        if x <= point[0] < x + win.size[0] and y <= point[1] < y + win.size[1]:
+            if win == popup:
+                return
+            break
+    raise DesktopBlocked("搜索结果被遮挡或弹窗已变化")
+
+
+def _key_events(window: Window, source, code: int, char: str, *, command: bool = False):
+    import AppKit as a
+    import Quartz as q
+
+    flags = a.NSEventModifierFlagCommand if command else 0
+    events = []
+    for kind in (a.NSEventTypeKeyDown, a.NSEventTypeKeyUp):
+        raw = a.NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            kind, (0, 0), flags, time.monotonic(), window.number, None, char, char, False, code,
+        )
+        event = q.CGEventCreateCopy(raw.CGEvent())
+        q.CGEventSetSource(event, source)
+        if a.NSEvent.eventWithCGEvent_(event).windowNumber() != window.number:
+            raise DesktopBlocked("按键事件无法绑定到指定窗口")
+        events.append(event)
+    return events
+
+
+def _post_keys(q, window: Window, events) -> None:
+    for event in events:
+        q.CGEventPostToPid(window.pid, event)
+        time.sleep(0.03)
+
+
 def _click_events(point: Point, source):
     """Move, press and release at one global point, like a person's click.
 
@@ -326,21 +474,7 @@ def _post_click(events, before_press) -> None:
 
 
 def _paste_events(window: Window, source):
-    import AppKit as a
-    import Quartz as q
-
-    events = []
-    for kind in (a.NSEventTypeKeyDown, a.NSEventTypeKeyUp):
-        raw = a.NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
-            kind, (0, 0), a.NSEventModifierFlagCommand, time.monotonic(), window.number,
-            None, "v", "v", False, 9,
-        )
-        event = q.CGEventCreateCopy(raw.CGEvent())
-        q.CGEventSetSource(event, source)
-        if a.NSEvent.eventWithCGEvent_(event).windowNumber() != window.number:
-            raise DesktopBlocked("粘贴事件无法绑定到指定窗口")
-        events.append(event)
-    return events
+    return _key_events(window, source, 9, "v", command=True)
 
 
 def _event_source(q):

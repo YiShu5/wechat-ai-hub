@@ -1,9 +1,13 @@
 """以 macOS 硬件输入为准。每次取单后重新等待空闲，再把检查函数传给每个界面动作。"""
 
+import logging
 import math
 import time
 from collections.abc import Callable
 from typing import Protocol
+
+
+log = logging.getLogger(__name__)
 
 
 class UserIntervened(RuntimeError):
@@ -76,11 +80,13 @@ class IdleGate:
         idle_seconds: float = 5.0,
         poll_interval: float = 0.1,
         *,
+        max_wait: float = 60.0,
         source: InputSource | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if not all(math.isfinite(n) and n > 0 for n in (idle_seconds, poll_interval)):
-            raise ValueError("空闲时长和轮询间隔都必须是有限正数")
+        if not all(math.isfinite(n) and n > 0 for n in (idle_seconds, poll_interval, max_wait)):
+            raise ValueError("空闲时长、轮询间隔和最长等待都必须是有限正数")
+        self._max_wait = max_wait
         self._threshold = idle_seconds
         self._interval = poll_interval
         self._source = source if source is not None else QuartzInput()
@@ -99,13 +105,21 @@ class IdleGate:
         完成一次全局点击后调用：增量必须恰好落在一次自身点击的范围内，随后以当前
         计数为新基线。点击期间真人的移动、点击或按键都会让增量越界而中止。
         """
+        waited = 0.0
         while True:
             # 先记计数基线，后读空闲时长；交接瞬间的输入会让第一道检查不一致。
             baseline = self._source.input_counts()
             idle = self._idle()
             if idle >= self._threshold:
                 break
-            self._sleep(min(self._interval, self._threshold - idle))
+            if waited == 0:
+                log.info("等待键鼠连续空闲 %g 秒后开始代发……", self._threshold)
+            if waited >= self._max_wait:
+                # 不无限期等下去：一直有人在用电脑，这张工单就让出来，免得之后突然自己动。
+                raise UserIntervened(f"等待 {self._max_wait:g} 秒仍未空闲，放弃本次代发")
+            step = min(self._interval, self._threshold - idle)
+            self._sleep(step)
+            waited += step
 
         clicks = 0
 

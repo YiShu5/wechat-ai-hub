@@ -179,9 +179,13 @@ class TestVision(unittest.TestCase):
         self.assertEqual(LAYOUT.crop(screenshot(), LAYOUT.send_button).size, (152, 60))
         with self.assertRaises(DesktopBlocked):
             LAYOUT.crop(Image.new("RGB", (400, 720)), LAYOUT.title)
-        for title in ((-1, 0, 80, 20), (0, 0, 401, 30), (0, 250, 30, 260)):
+        for title in ((-1, 0, 80, 20), (0, 0, 401, 30), (0, 250, 30, 260), (134, 12, 330, 48)):
             with self.assertRaises(ValueError):
                 Layout(LAYOUT.window_size, title, LAYOUT.composer, LAYOUT.send_button)
+        # 标题区可比输入框左缘再靠左至多 10 点；发送按钮不放宽。
+        Layout(LAYOUT.window_size, (135, 12, 330, 48), LAYOUT.composer, LAYOUT.send_button)
+        with self.assertRaises(ValueError):
+            Layout(LAYOUT.window_size, LAYOUT.title, LAYOUT.composer, (144, 320, 382, 350))
         self.assertEqual(Layout(list(LAYOUT.window_size), list(LAYOUT.title), list(LAYOUT.composer),
                                 list(LAYOUT.send_button)), LAYOUT)
 

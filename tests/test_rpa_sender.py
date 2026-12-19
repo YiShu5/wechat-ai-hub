@@ -109,3 +109,62 @@ class SenderTests(unittest.TestCase):
         self.desktop.send.side_effect = ambiguous_click
         self.assertEqual(self.sender.execute(self.ticket), "unconfirmed")
         self.desktop.send.assert_called_once()
+
+
+class SearchRecipientTests(unittest.TestCase):
+    """真发时由搜索打开聊天；标题用显示名（备注优先），搜索名对文件传输助手用内置名。"""
+
+    def setUp(self):
+        self.reader = Mock(spec=WeChatReader)
+        self.contacts = {
+            "filehelper": Contact("filehelper", FILEHELPER, remark="W 文件传输助手"),
+            "wxid_y": Contact("wxid_y", "昵称Y", remark="张三"),
+        }
+        self.reader.get_contact_map.return_value = self.contacts
+        self.reader.get_sessions.return_value = []
+        self.reader.list_message_dbs.return_value = ["message_0.db"]
+        self.reader.get_recent_messages.return_value = []
+        self.gate = Mock(spec=IdleGate)
+        self.desktop = Mock(spec=MacDesktop)
+
+    def sender(self, **kw):
+        return Sender(self.reader, self.desktop, self.gate, dry_run=False, receipt_timeout=0, **kw)
+
+    def ticket(self, talker):
+        return dict(ticket_id=9, talker=talker, content="周五见")
+
+    def test_filehelper_is_searched_by_builtin_name_and_checked_by_remark(self):
+        self.sender().execute(self.ticket("filehelper"))
+        check = self.gate.wait.return_value
+        self.desktop.open_chat.assert_called_once_with(FILEHELPER, FILEHELPER, "W 文件传输助手", check)
+        self.desktop.begin.assert_not_called()
+        self.desktop.prepare.assert_called_once_with(
+            self.desktop.open_chat.return_value, "W 文件传输助手", "周五见", check)
+
+    def test_contacts_need_explicit_opt_in(self):
+        self.assertEqual(self.sender().execute(self.ticket("wxid_y")), "blocked")
+        self.reader.get_contact_map.assert_not_called()
+        self.desktop.open_chat.assert_not_called()
+        self.sender(any_contact=True).execute(self.ticket("wxid_y"))
+        self.desktop.open_chat.assert_called_once_with("张三", "张三", "张三", self.gate.wait.return_value)
+
+    def test_public_system_and_unknown_accounts_are_refused(self):
+        sender = self.sender(any_contact=True)
+        for talker in ("gh_abc", "weixin", " "):
+            with self.subTest(talker=talker):
+                self.assertEqual(sender.execute(self.ticket(talker)), "blocked")
+        self.reader.get_contact_map.assert_not_called()
+        self.assertEqual(sender.execute(self.ticket("wxid_stranger")), "blocked")
+        self.desktop.open_chat.assert_not_called()
+
+    def test_same_name_ignoring_spaces_blocks(self):
+        self.contacts["wxid_z"] = Contact("wxid_z", "张 三")
+        self.assertEqual(self.sender(any_contact=True).execute(self.ticket("wxid_y")), "blocked")
+        self.desktop.open_chat.assert_not_called()
+
+    def test_name_changed_while_typing_blocks_before_send(self):
+        renamed = {**self.contacts, "wxid_y": Contact("wxid_y", "昵称Y", remark="张三新")}
+        self.reader.get_contact_map.side_effect = [self.contacts, renamed]
+        self.assertEqual(self.sender(any_contact=True).execute(self.ticket("wxid_y")), "blocked")
+        self.desktop.prepare.assert_called_once()
+        self.desktop.send.assert_not_called()

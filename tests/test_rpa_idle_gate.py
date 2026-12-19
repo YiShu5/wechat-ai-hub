@@ -43,6 +43,21 @@ class SimulatedHID:
 
 
 class IdleGateTests(unittest.TestCase):
+    def test_gives_up_when_never_idle(self):
+        hid = SimulatedHID()
+        hid.press()
+        start = hid.now
+
+        def busy(seconds):
+            hid.advance(seconds)
+            hid.last_input = hid.now  # 一直有人在操作
+
+        with self.assertLogs("src.rpa.idle_gate", "INFO") as logs, \
+                self.assertRaisesRegex(UserIntervened, "仍未空闲"):
+            hid.gate(sleep=busy, max_wait=10).wait()
+        self.assertEqual(len(logs.output), 1)  # 只提示一次
+        self.assertGreaterEqual(hid.now - start, 10)
+
     def test_waits_for_full_quiet_interval_after_last_input(self):
         hid = SimulatedHID()
         hid.last_input = hid.now

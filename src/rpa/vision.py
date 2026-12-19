@@ -91,13 +91,17 @@ def read_exact(
 
 
 def _title_matches(lines: list[str], expected: str) -> bool:
+    """空白不参与比较：OCR 读不准空格。收件人核对同样按去空白后的名字查重。"""
     import re
 
-    if lines == expected.split("\n"):
+    def squash(text: str) -> str:
+        return re.sub(r"\s+", "", text)
+
+    if [squash(line) for line in lines] == [squash(line) for line in expected.split("\n")]:
         return True
     if len(lines) == 1 and "\n" not in expected:
         m = re.match(r"^(.*?)\s*[(（]\d+[)）]$", lines[0])
-        return bool(m) and m.group(1) == expected
+        return bool(m) and squash(m.group(1)) == squash(expected)
     return False
 
 
