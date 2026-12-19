@@ -80,6 +80,16 @@ class ReporterTests(unittest.TestCase):
         path.write_text("\n".join(lines))
         self.assertEqual(self.reporter.recent(report.talker), [self.report])
 
+    def test_desktop_sender_statuses_are_reported(self):
+        # 真发由 src/rpa 执行，工单终态是 delivered/blocked/unconfirmed 等；不得让服务启动失败。
+        report = replace(self.report, reply_statuses=["delivered", "blocked"],
+                         cancelled_count=0, confirmed_count=1)
+        text = self.reporter.save(report).read_text()
+        self.assertIn("已送达\n\n    周六见。", text)
+        self.assertIn("已拦截未发出\n\n    我查一下。", text)
+        with self.assertRaises(ValueError):
+            replace(self.report, reply_statuses=["delivered", "某种新状态"])
+
     def test_unrelated_and_corrupt_notes_do_not_hide_valid_reports(self):
         path = self.reporter.save(self.report)
         path.with_name("备注.md").write_text("# 我的工作笔记")

@@ -291,7 +291,7 @@ class Store:
                     "replies": [row["content"] for row in tickets],
                     "reply_statuses": [row["status"] for row in tickets],
                     "cancelled_count": sum(row["status"] == "cancelled" for row in tickets),
-                    "confirmed_count": sum(row["status"] == "recorded" for row in tickets),
+                    "confirmed_count": sum(row["status"] in ("recorded", "delivered") for row in tickets),
                 })
             return reports
 
