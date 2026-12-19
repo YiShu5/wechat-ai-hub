@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from PIL import Image, ImageDraw, ImageFont
 
 from src.rpa.desktop import DesktopBlocked, Layout, MacDesktop, Window, _clipboard, _hit, _mouse_events, _paste_events
-from src.rpa.vision import blank_editor, green_button, read_exact, recognize
+from src.rpa.vision import LowConfidence, blank_editor, green_button, read_exact, read_title, recognize
 
 
 LAYOUT = Layout((400, 360), (150, 12, 330, 48), (145, 230, 385, 302), (306, 320, 382, 350))
@@ -62,6 +62,59 @@ class TestVision(unittest.TestCase):
             self.assertFalse(read_exact(title, "文件传输助手", ocr))
             self.assertEqual(ocr.call_count, 1)
         self.assertFalse(read_exact(title, "许", lambda _: []))
+
+    def test_low_confidence_falls_back_to_smaller_scale_but_never_passes_alone(self):
+        title = Image.new("RGB", (30, 15))
+
+        def reader(im):
+            if im.size != title.size:
+                raise LowConfidence("文字识别置信度过低")
+            return ["读书会 (1)"]
+
+        self.assertTrue(read_title(title, "读书会", reader))
+        self.assertFalse(read_title(title, "读书会笔记", reader))
+        self.assertFalse(read_title(title, "别的群", reader))
+
+        def always_low(_):
+            raise LowConfidence("文字识别置信度过低")
+
+        with self.assertRaises(LowConfidence):
+            read_exact(title, "许", always_low)
+        with self.assertRaises(LowConfidence):
+            read_title(title, "读书会", always_low)
+
+        def low_reading(text_by_size):
+            def reader(im):
+                text = text_by_size.get(im.size)
+                if text is None:
+                    raise LowConfidence("文字识别置信度过低", ["（L）恒区"])
+                confident, lines = text
+                if not confident:
+                    raise LowConfidence("文字识别置信度过低", lines)
+                return lines
+            return reader
+
+        # 所有尺度都低：低置信度读数只能凭与白名单标题完全一致放行。
+        all_low = low_reading({(120, 60): (False, ["读书会（1）"]), (60, 30): (False, ["读书会（1）"])})
+        self.assertTrue(read_title(title, "读书会", all_low))
+        with self.assertRaises(LowConfidence):
+            read_title(title, "读书会笔记", all_low)
+        with self.assertRaises(LowConfidence):
+            read_title(title, "恒区", all_low)
+        # 输入框/发送键这类内容核对不放宽。
+        with self.assertRaises(LowConfidence):
+            read_exact(title, "读书会（1）", all_low)
+        # 任一尺度有高置信度读数，就只按它判定，低置信度的匹配不能翻盘。
+        mixed = low_reading({(120, 60): (False, ["读书会（1）"]), (60, 30): (True, ["别的群 (3)"])})
+        self.assertFalse(read_title(title, "读书会", mixed))
+
+        def broken(_):
+            raise DesktopBlocked("Vision 无法读取截图")
+
+        calls = Mock(side_effect=broken)
+        with self.assertRaises(DesktopBlocked):
+            read_exact(title, "许", calls)
+        self.assertEqual(calls.call_count, 1)
 
     @unittest.skipUnless(sys.platform == "darwin", "native Apple Vision")
     def test_apple_vision_reads_only_the_calibrated_chinese_title(self):

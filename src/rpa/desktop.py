@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from src.rpa.vision import (
-    DesktopBlocked, Recognizer, blank_editor, green_button, read_exact, recognize, title_margins,
+    DesktopBlocked, Recognizer, blank_editor, green_button, read_exact, read_title, recognize, title_margins,
 )
 
 Rect = tuple[int, int, int, int]
@@ -74,6 +74,11 @@ def _hit(rows, point: Point, expected: Window) -> None:
     """CGWindowList orders windows front-to-back, including panels of the same app."""
     for row in rows:
         if row["kCGWindowAlpha"] == 0:
+            continue
+        # 只认普通应用窗口（layer 0）。Dock 背景、菜单栏、桌面小组件、Stage Manager
+        # 背景这类系统层会以满屏窗口“盖住”所有坐标，但并不真正拦截对 app 的点击；
+        # 不跳过它们，命中测试就会被这些幽灵层永久误判为“遮挡”。
+        if row.get("kCGWindowLayer", 0) != 0:
             continue
         win = _window(row)
         x, y = win.origin
@@ -164,7 +169,7 @@ class MacDesktop:
         self._guard(win, self.layout.title, checkpoint)
         frame = self._capture(win)
         title = self.layout.crop(frame, self.layout.title)
-        if not title_margins(title) or not read_exact(title, expected, self.reader):
+        if not title_margins(title) or not read_title(title, expected, self.reader):
             raise DesktopBlocked("聊天标题与白名单不完全相同")
         self._guard(win, self.layout.title, checkpoint)
         return frame

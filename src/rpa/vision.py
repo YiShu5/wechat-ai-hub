@@ -10,6 +10,20 @@ class DesktopBlocked(RuntimeError):
     """A visual or window identity check could not prove it was safe to act."""
 
 
+class LowConfidence(DesktopBlocked):
+    """Vision returned text below the confidence floor; a different scale may still read it.
+
+    ``lines`` keeps the low-confidence reading itself. Only the title check may use it,
+    and only for an exact match against the allow-listed title.
+    """
+
+    def __init__(self, message: str, lines: list[str] | None = None,
+                 readings: list[list[str]] | None = None):
+        super().__init__(message)
+        self.lines = list(lines or [])
+        self.readings = list(readings or [])
+
+
 Recognizer = Callable[[Image.Image], list[str]]
 
 
@@ -30,27 +44,79 @@ def recognize(image: Image.Image) -> list[str]:
     if not ok or error:
         raise DesktopBlocked("Vision 无法读取截图")
     lines = []
+    low = False
     for observation in request.results():
         candidates = observation.topCandidates_(1)
-        if not candidates or candidates[0].confidence() < 0.6:
-            raise DesktopBlocked("文字识别置信度过低")
+        if not candidates:
+            raise LowConfidence("文字识别置信度过低")
+        low = low or candidates[0].confidence() < 0.6
         box = observation.boundingBox()
         lines.append((-box.origin.y, box.origin.x, str(candidates[0].string())))
-    return [value for _, _, value in sorted(lines)]
+    ordered = [value for _, _, value in sorted(lines)]
+    if low:
+        raise LowConfidence("文字识别置信度过低", ordered)
+    return ordered
+
+
+def _read_scaled(image: Image.Image, reader: Recognizer, scales) -> list[str]:
+    """Return the first confident, non-empty reading across scales.
+
+    An empty or low-confidence reading falls back to the next scale: short names often
+    vanish when enlarged and only read at original size. If every scale was low-confidence,
+    the last LowConfidence is raised; any other failure propagates at once.
+    """
+    low: list[list[str]] = []
+    for scale in scales:
+        enlarged = (image if scale == 1 else image.resize(
+            (image.width * scale, image.height * scale), Image.Resampling.LANCZOS
+        ))
+        try:
+            lines = reader(enlarged)
+        except LowConfidence as exc:
+            low.append(exc.lines)
+            continue
+        if lines:
+            return lines
+    if low:
+        raise LowConfidence("文字识别置信度过低", readings=low)
+    return []
 
 
 def read_exact(
     image: Image.Image, expected: str, reader: Recognizer = recognize, *, scales=(4, 2, 1)
 ) -> bool:
-    """Only an empty reading permits fallback. Never repair or trim a mismatched name."""
-    for scale in scales:
-        enlarged = (image if scale == 1 else image.resize(
-            (image.width * scale, image.height * scale), Image.Resampling.LANCZOS
-        ))
-        lines = reader(enlarged)
-        if lines:
-            return lines == expected.split("\n")
+    """Never repair or trim a mismatched name: the first confident reading decides."""
+    lines = _read_scaled(image, reader, scales)
+    return bool(lines) and lines == expected.split("\n")
+
+
+def _title_matches(lines: list[str], expected: str) -> bool:
+    import re
+
+    if lines == expected.split("\n"):
+        return True
+    if len(lines) == 1 and "\n" not in expected:
+        m = re.match(r"^(.*?)\s*[(（]\d+[)）]$", lines[0])
+        return bool(m) and m.group(1) == expected
     return False
+
+
+def read_title(
+    image: Image.Image, expected: str, reader: Recognizer = recognize, *, scales=(4, 2, 1)
+) -> bool:
+    """标题核对：群聊标题栏带尾部成员数「群名 (N)」。单行标题允许匹配 expected 或
+    「expected (数字)」；其余一律精确匹配，绝不修整不相符的名字。
+
+    任一尺度读出高置信度结果，就只按它判定。所有尺度都偏低时（Vision 对中文常给 0.3），
+    低置信度读数只有与白名单标题完全一致才放行；一个都对不上就照旧以「置信度过低」拦截。
+    """
+    try:
+        lines = _read_scaled(image, reader, scales)
+    except LowConfidence as exc:
+        if any(_title_matches(r, expected) for r in exc.readings if r):
+            return True
+        raise
+    return bool(lines) and _title_matches(lines, expected)
 
 
 def title_margins(image: Image.Image) -> bool:
