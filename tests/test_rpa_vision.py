@@ -65,6 +65,19 @@ class TestVision(unittest.TestCase):
             self.assertEqual(ocr.call_count, 1)
         self.assertFalse(read_exact(title, "许", lambda _: []))
 
+    def test_low_confidence_draft_passes_only_on_exact_reading(self):
+        draft = Image.new("RGB", (30, 15))
+
+        def low(reading):
+            def reader(_):
+                raise LowConfidence("文字识别置信度过低", reading)
+            return reader
+
+        self.assertTrue(read_exact(draft, "不用回～", low(["不用回～"])))
+        for wrong in (["不用回~"], ["不用回"], ["不用回～", "多一行"]):
+            with self.subTest(wrong=wrong), self.assertRaises(LowConfidence):
+                read_exact(draft, "不用回～", low(wrong))
+
     def test_low_confidence_falls_back_to_smaller_scale_but_never_passes_alone(self):
         title = Image.new("RGB", (30, 15))
 
@@ -103,9 +116,10 @@ class TestVision(unittest.TestCase):
             read_title(title, "读书会笔记", all_low)
         with self.assertRaises(LowConfidence):
             read_title(title, "恒区", all_low)
-        # 输入框/发送键这类内容核对不放宽。
+        # 内容核对同样只凭逐字一致放行（全角「～」常让 Vision 给低置信度），差一字即拦截。
+        self.assertTrue(read_exact(title, "读书会（1）", all_low))
         with self.assertRaises(LowConfidence):
-            read_exact(title, "读书会（1）", all_low)
+            read_exact(title, "读书会（2）", all_low)
         # 任一尺度有高置信度读数，就只按它判定，低置信度的匹配不能翻盘。
         mixed = low_reading({(120, 60): (False, ["读书会（1）"]), (60, 30): (True, ["别的群 (3)"])})
         self.assertFalse(read_title(title, "读书会", mixed))

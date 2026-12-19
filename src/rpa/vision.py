@@ -85,9 +85,19 @@ def _read_scaled(image: Image.Image, reader: Recognizer, scales) -> list[str]:
 def read_exact(
     image: Image.Image, expected: str, reader: Recognizer = recognize, *, scales=(4, 2, 1)
 ) -> bool:
-    """Never repair or trim a mismatched name: the first confident reading decides."""
-    lines = _read_scaled(image, reader, scales)
-    return bool(lines) and lines == expected.split("\n")
+    """Never repair or trim a mismatched name: the first confident reading decides.
+
+    Vision 对全角「～」等符号常给低置信度，即使逐字读对。所有尺度都偏低时，只有某个
+    读数与 expected 逐字完全相同才算通过；一个都对不上，照旧以「置信度过低」拦截。
+    """
+    wanted = expected.split("\n")
+    try:
+        lines = _read_scaled(image, reader, scales)
+    except LowConfidence as exc:
+        if any(reading == wanted for reading in exc.readings):
+            return True
+        raise
+    return bool(lines) and lines == wanted
 
 
 def _title_matches(lines: list[str], expected: str) -> bool:
