@@ -174,6 +174,15 @@ h1, h2, p { margin: 0; }
 .report-line.decision dt { color: var(--purple); }
 .report-line dd { min-width: 0; margin: 0; font-size: 13px; line-height: 1.65; color: #3c493e; overflow-wrap: anywhere; white-space: pre-wrap; }
 .report-line ul { margin: 0; padding-inline-start: 1.3em; }
+.digest-card details { margin: 12px 18px 16px; }
+.digest-card summary { cursor: pointer; font-size: 12px; color: var(--green); }
+.digest-card details[open] summary { margin-bottom: 8px; }
+.digest-body { font-size: 13px; line-height: 1.7; color: #3c493e; overflow-wrap: anywhere; }
+.digest-body h4 { margin: 14px 0 4px; font-size: 13px; font-weight: 650; color: #24332a; }
+.digest-body h4:first-child { margin-top: 0; }
+.digest-body p { margin: 0 0 6px; }
+.digest-body ul { margin: 0 0 6px; padding-inline-start: 1.3em; }
+.digest-body li { margin-bottom: 3px; }
 .reply-state { color: var(--muted); font-size: 11px; margin-inline-end: .6em; }
 .viewer { padding: 0; border: 0; background: transparent; max-width: min(100vw - 24px, 1020px); max-height: 94dvh; color: white; overflow: visible; }
 .viewer::backdrop { background: #131c17e8; }

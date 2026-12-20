@@ -43,6 +43,8 @@ wechat-ai-hub/
 | `POST /api/send` | JSON 传 `talker`、`content` 和客户端生成的 `cid`。网页先显示本地气泡，再按 `cid` 合并工单回执和消息列表。重试沿用原 `cid`。用同一 `cid` 更改收件人或正文会返回 409。 |
 | `POST /api/handoff` | JSON 传 `talker` 和 `mode`。「发1」用 `send1`，「不发1」用 `no_send1`，两者均开启 AI 跟进，分别表示需要发首句和等待对方来信。「切回人工」用 `manual` 结束跟进，返回 `ai_following=false` 和 `handoff_mode=null`。 |
 | `POST /api/mock/message` | Mock 模式下，空请求会给文件传输助手加一条模拟来信。可传 `talker` 和 `content`，加上 `"is_from_me": true` 可模拟主人在微信插话。 |
+| `GET /api/transcript?talker=…&day=YYYY-MM-DD` | 返回该会话某一天（本机时区，默认今天）的全部消息，每条压成一行，供 AI 写日报。 |
+| `POST /api/digest`、`GET /api/digests` | 保存和列出群聊日报（Markdown）。同一会话同一天重交会覆盖。只存档展示，不发微信。 |
 | `GET /api/agent/reports` | 返回本账号已结束的托管战报及版本号。Agent 页通过现有长轮询刷新。 |
 
 `queued` 表示工单已受理。实库模式下，独立的 RPA 执行器每次领取一张工单。网页会收到工单状态变化，确认落库后由微信消息记录接替工单气泡。

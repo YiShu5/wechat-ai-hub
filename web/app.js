@@ -22,6 +22,7 @@ let messages = null;
 let messageError = false;
 let messageRequest = 0;
 let reports = null;
+let digests = [];
 let reportError = false;
 let reportRequest = 0;
 const listedSession = (id) => sessions.find(chat => chat.username === id) || followingSessions.find(chat => chat.username === id);
@@ -182,6 +183,30 @@ function completedReport(report) {
   </article>`;
 }
 
+// 日报只用三种 Markdown：## 小标题、- 列表、普通段落。其余按纯文本显示。
+function digestBody(markdown) {
+  const html = [];
+  let list = [];
+  const flush = () => { if (list.length) html.push(`<ul>${list.join('')}</ul>`); list = []; };
+  for (const raw of markdown.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('- ')) { list.push(`<li>${escape(line.slice(2))}</li>`); continue; }
+    flush();
+    html.push(line.startsWith('#') ? `<h4>${escape(line.replace(/^#+\s*/, ''))}</h4>` : `<p>${escape(line)}</p>`);
+  }
+  flush();
+  return html.join('');
+}
+
+function digestCard(digest, index) {
+  const chat = listedSession(digest.talker) || { username: digest.talker, is_group: digest.talker.endsWith('@chatroom') };
+  return `<article class="report-card digest-card">
+    ${reportCardHeader(chat, `<time>${escape(digest.day)}</time>`)}
+    <details${index ? '' : ' open'}><summary>展开日报</summary><div class="digest-body">${digestBody(digest.content)}</div></details>
+  </article>`;
+}
+
 function renderReports() {
   const active = followingSessions.map((chat) => `<article class="report-card">
     ${reportCardHeader(chat, `<span class="account-tag">${modeLabel(chat.handoff_mode)}</span>`)}
@@ -192,6 +217,7 @@ function renderReports() {
   else if (!reports.length) notice = '<p class="empty">还没有交班战报</p>';
   $('#reports .report-feed').innerHTML = `
     ${active ? `<h3>正在跟进</h3>${active}` : ''}
+    ${digests.length ? `<h3>群聊日报</h3>${digests.map(digestCard).join('')}` : ''}
     <h3>交班战报</h3>${notice}${(reports || []).map(completedReport).join('')}`;
 }
 
@@ -286,9 +312,10 @@ async function loadView() {
   if (state.tab !== 'agent') return loadMessages();
   const request = ++reportRequest;
   try {
-    const snapshot = await api('agent/reports');
+    const [snapshot, daily] = await Promise.all([api('agent/reports'), api('digests')]);
     if (request !== reportRequest || state.tab !== 'agent') return;
     reports = snapshot.reports;
+    digests = daily.digests;
     reportError = false;
   } catch (error) {
     if (request !== reportRequest || state.tab !== 'agent') return;

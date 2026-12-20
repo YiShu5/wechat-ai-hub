@@ -29,6 +29,12 @@ class DraftDecision(BaseModel):
     ticket_id: int
 
 
+class DigestRequest(BaseModel):
+    talker: Identifier
+    day: str | None = None
+    content: Content
+
+
 class HandoffRequest(BaseModel):
     talker: Identifier
     mode: HandoffMode | Literal["manual"]
@@ -110,3 +116,22 @@ class HandoffResult(BaseModel):
 class MockResult(BaseModel):
     version: int
     message: Message
+
+
+class Digest(BaseModel):
+    talker: str
+    day: str
+    content: str
+    updated_at: int
+
+
+class DigestsResult(BaseModel):
+    version: int
+    digests: list[Digest]
+
+
+class TranscriptResult(BaseModel):
+    talker: str
+    display_name: str
+    day: str
+    lines: list[str]

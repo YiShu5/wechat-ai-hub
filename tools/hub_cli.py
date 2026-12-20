@@ -8,6 +8,10 @@
   sessions [--managed] [--limit N]   列最近会话；--managed 只列 AI 接管/跟进中的
   read <talker> [--limit N]          读某会话最近 N 条（从旧到新）
   emoji <md5> [--out PATH]           把表情图存到本机文件并打印路径（read 输出里的 emoji:md5）
+  transcript <talker> [--day YYYY-MM-DD] [--out PATH]
+                                     取某会话某一天（默认今天）的全部消息，写成文本文件并打印路径
+  digest <talker> --file PATH [--day YYYY-MM-DD]
+                                     把写好的 Markdown 日报交到协作台（只存档展示，不发微信）
   draft <talker> <content>           把 AI 草稿交到协作台，等主人点「同意发送」才代发
                                      （会话须已「转交 AI」；不同意就不会发出）
   send <talker> <content> [--cid X]  直接投进代发队列（RPA 去发、回库核实）
@@ -109,6 +113,29 @@ def cmd_emoji(a):
     print(out + ext)
 
 
+def cmd_transcript(a):
+    q = urllib.parse.quote(a.talker, safe="")
+    d = _get(f"/api/transcript?talker={q}" + (f"&day={a.day}" if a.day else ""))
+    out = a.out or os.path.join(os.getenv("TMPDIR", "/tmp"), f"hub-transcript-{d['day']}.txt")
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("\n".join(d["lines"]) + "\n")
+    chars = sum(len(x) for x in d["lines"])
+    print(f"{d['display_name']} {d['day']}：{len(d['lines'])} 条，{chars} 字\n{out}")
+
+
+def cmd_digest(a):
+    with open(a.file, encoding="utf-8") as f:
+        body = {"talker": a.talker, "content": f.read()}
+    if a.day:
+        body["day"] = a.day
+    try:
+        r = _post("/api/digest", body)
+    except urllib.error.HTTPError as e:
+        detail = json.loads(e.read() or b"{}").get("detail", e.reason)
+        print(f"日报没存上：{detail}", file=sys.stderr); sys.exit(1)
+    print(f"日报已存到协作台（Agent 页）：{r['talker']} {r['day']}，{len(r['content'])} 字")
+
+
 def cmd_draft(a):
     try:
         r = _post("/api/draft", {"talker": a.talker, "content": a.content})
@@ -125,6 +152,8 @@ def main():
     p = sub.add_parser("sessions"); p.add_argument("--managed", action="store_true"); p.add_argument("--limit", type=int, default=50); p.set_defaults(fn=cmd_sessions)
     p = sub.add_parser("read"); p.add_argument("talker"); p.add_argument("--limit", type=int, default=30); p.set_defaults(fn=cmd_read)
     p = sub.add_parser("emoji"); p.add_argument("md5"); p.add_argument("--out", default=None); p.set_defaults(fn=cmd_emoji)
+    p = sub.add_parser("transcript"); p.add_argument("talker"); p.add_argument("--day", default=None); p.add_argument("--out", default=None); p.set_defaults(fn=cmd_transcript)
+    p = sub.add_parser("digest"); p.add_argument("talker"); p.add_argument("--file", required=True); p.add_argument("--day", default=None); p.set_defaults(fn=cmd_digest)
     p = sub.add_parser("draft"); p.add_argument("talker"); p.add_argument("content"); p.set_defaults(fn=cmd_draft)
     p = sub.add_parser("send"); p.add_argument("talker"); p.add_argument("content"); p.add_argument("--cid", default=None); p.set_defaults(fn=cmd_send)
     a = ap.parse_args()

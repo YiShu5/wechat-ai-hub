@@ -18,6 +18,9 @@ from src.agent.model import Model, model_from_env
 from src.agent.reporter import Reporter
 from src.reader import SessionSummary, WeChatReader
 from src.server.models import (
+    Digest,
+    DigestRequest,
+    DigestsResult,
     DraftDecision,
     DraftRequest,
     HandoffRequest,
@@ -33,7 +36,9 @@ from src.server.models import (
     SendResult,
     Session,
     SessionsResult,
+    TranscriptResult,
 )
+from src.server.digest import DigestStore, parse_day, transcript
 from src.server.emoji import MD5, EmojiStore, media_type, parse_emoji
 from src.server.source import MockMessage, MockSource, open_source
 from src.server.store import CidConflict, Store
@@ -72,6 +77,7 @@ class Hub:
     clock: VersionClock
     agent: HandoffAgent
     emoji: EmojiStore
+    digests: DigestStore
     writes: WeakValueDictionary[str, asyncio.Lock] = field(default_factory=WeakValueDictionary)
 
     def write_lock(self, talker: str) -> asyncio.Lock:
@@ -119,7 +125,8 @@ def create_app(
                     sending_gate or SendingGate.from_env(),
                     reporter, clock.bump, source.record_self if isinstance(source, MockSource) else None,
                 )
-                hub = Hub(source, store, clock, agent, EmojiStore(tickets_dir / "media" / "emoji"))
+                hub = Hub(source, store, clock, agent, EmojiStore(tickets_dir / "media" / "emoji"),
+                          DigestStore(tickets_dir / "digests" / account))
                 agent.start()
 
                 # SQLite 的 data_version 仅因其他连接提交而变化，能看到独立 RPA 进程的回执。
@@ -272,6 +279,37 @@ def create_app(
     async def reports() -> ReportsResult:
         version = hub.clock.version
         return ReportsResult(version=version, reports=await run_in_threadpool(hub.agent.reports))
+
+    @app.get("/api/transcript")
+    async def day_transcript(talker: Identifier, day: str | None = None) -> TranscriptResult:
+        """某会话某一天（本机时区，默认今天）的全部消息，压成一行一条，供 AI 写日报。"""
+        try:
+            which = parse_day(day)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        lines = await run_in_threadpool(transcript, hub.source, talker, which)
+        named = await run_in_threadpool(hub.source.get_sessions, 1, talkers=[talker])
+        return TranscriptResult(
+            talker=talker, display_name=named[0].display_name if named else talker,
+            day=which.isoformat(), lines=lines,
+        )
+
+    @app.get("/api/digests")
+    async def digests() -> DigestsResult:
+        version = hub.clock.version
+        rows = await run_in_threadpool(hub.digests.list)
+        return DigestsResult(version=version, digests=[Digest(**asdict(row)) for row in rows])
+
+    @app.post("/api/digest")
+    async def save_digest(body: DigestRequest) -> Digest:
+        try:
+            saved = await run_in_threadpool(
+                hub.digests.save, body.talker, parse_day(body.day), body.content
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        hub.clock.bump()
+        return Digest(**asdict(saved))
 
     @app.post("/api/mock/message")
     async def mock_message(body: MockRequest = MockRequest()) -> MockResult:

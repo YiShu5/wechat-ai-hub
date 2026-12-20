@@ -22,6 +22,7 @@ uv run --locked python -m src.server                          # web + API on 127
 uv run --locked python -m src.rpa --layout tickets/layout.json                                  # dry run
 uv run --locked python -m src.rpa --layout tickets/layout.json --any-contact --execute --watch  # resident sender
 python3 tools/hub_cli.py sessions --managed | read <talker> | emoji <md5> | draft <talker> "<text>"
+python3 tools/hub_cli.py transcript <talker> [--day YYYY-MM-DD] | digest <talker> --file x.md   # daily digest (read-only)
 uv run --locked python tools/capture_probe.py                 # is window capture working (WeChat may blank it)
 ```
 
@@ -44,6 +45,7 @@ Ticket statuses: `proposed` → `queued` → `taken` → `delivered` | `blocked`
 - Clicks posted with `CGEventPostToPid` are ignored by WeChat; keyboard events posted that way work.
 - A long-running process sees a stale `NSWorkspace.frontmostApplication` unless the run loop is pumped; bring apps forward with `open -b`.
 - WeChat sometimes blanks window captures (all-black frames) after detecting automation; it recovers on its own after a day or so. Stop the sender instead of retrying.
+- `.claude/skills/wechat-digest/SKILL.md` is the daily-digest workflow (出 X 群的日报): `digest.py` compresses one local day of a chat into one line per message, Claude Code writes the Markdown, and it is stored under `tickets/digests/` and shown on the Agent tab.
 - `.claude/skills/wechat-handoff/SKILL.md` is the drafting workflow Claude Code follows when the owner says 处理 X 的转交.
 
 See `README.md` (API table, ticket receipts, dry-run walkthrough) and `docs/01-architecture.md` for background.
