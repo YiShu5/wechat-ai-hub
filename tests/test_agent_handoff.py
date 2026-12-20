@@ -80,12 +80,58 @@ class AgentHandoffTests(unittest.IsolatedAsyncioTestCase):
                 await self.snapshot("/api/poll", since=snapshot["version"])
 
     async def recorded_reply(self, after_id, talker=ROOM):
+        # AI 草稿先待主人确认；主人在协作台点「同意发送」后才进入代发并回库。
+        page = await self.until("/api/messages", lambda s: any(
+            m["status"] == "proposed" for m in s["messages"]), talker=talker)
+        proposal = next(m for m in page["messages"] if m["status"] == "proposed")
+        response = await self.client.post("/api/draft/approve", json={"ticket_id": proposal["ticket_id"]})
+        response.raise_for_status()
+
         def is_new(message):
             return message["is_from_me"] and (message["local_id"] or 0) > after_id
 
         timeline = await self.until("/api/messages", lambda s: any(map(is_new, s["messages"])),
                                     talker=talker)
         return next(message for message in timeline["messages"] if is_new(message))
+
+    async def test_external_draft_waits_for_owner_and_respects_the_gate(self):
+        # 不配模型时服务不自动起草；草稿由主人叫 Claude Code 经 /api/draft 交来。
+        with patch.dict("os.environ", {"AGENT_MODEL_PROVIDER": "none"}):
+            app = create_app(
+                keys_path=self.root / "unused.json", tickets_dir=self.root / "tickets",
+                archive_dir=self.root / "archive", sending_gate=SendingGate(max_per_round=1, delay_scale=0),
+            )
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://local"
+        ) as client:
+            self.client = client
+
+            async def draft(content):
+                return await client.post("/api/draft", json={"talker": ROOM, "content": content})
+
+            self.assertEqual((await draft("好的")).status_code, 409)  # 未转交 AI
+            await self.handoff("send1")
+            await self.message("周五几点？")
+            self.assertIn("转账", (await draft("先转账给我")).json()["detail"])
+            first = (await draft("**七点**吧")).json()["ticket"]
+            self.assertEqual((first["content"], first["status"]), ("七点吧", "proposed"))
+            self.assertIn("上限", (await draft("再加一句")).json()["detail"])
+            page = await self.snapshot("/api/messages", talker=ROOM)
+            self.assertEqual([m["status"] for m in page["messages"] if m["is_from_me"]][-1], "proposed")
+
+            rejected = await client.post("/api/draft/reject", json={"ticket_id": first["ticket_id"]})
+            self.assertEqual(rejected.json()["ticket"]["status"], "cancelled")
+            again = await client.post("/api/draft/approve", json={"ticket_id": first["ticket_id"]})
+            self.assertEqual(again.status_code, 409)
+            second = (await draft("七点半")).json()["ticket"]  # 不发的草稿不占额度
+            approved = await client.post("/api/draft/approve", json={"ticket_id": second["ticket_id"]})
+            self.assertEqual(approved.json()["ticket"]["status"], "queued")
+            mine = await self.until("/api/messages", lambda s: any(
+                m["is_from_me"] and m["content"] == "七点半" and m["status"] == "recorded"
+                for m in s["messages"]), talker=ROOM)
+            self.assertTrue(mine)
+            sessions = await self.snapshot("/api/sessions")
+            self.assertTrue(next(c for c in sessions["sessions"] if c["username"] == ROOM)["ai_following"])
 
     async def test_mock_first_reply_receipt_round_reset_and_identical_owner_message(self):
         await self.enterAsyncContext(self.server(gate=SendingGate(max_per_round=1, delay_scale=0)))

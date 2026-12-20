@@ -77,8 +77,11 @@ class APIModel:
         return draft.strip()
 
 
-def model_from_env() -> Model:
-    provider = os.getenv("AGENT_MODEL_PROVIDER", "mock").strip().lower()
+def model_from_env(default: str = "mock") -> Model | None:
+    """none：服务不自动起草，草稿由主人叫 Claude Code 写好后经 /api/draft 交来。"""
+    provider = os.getenv("AGENT_MODEL_PROVIDER", default).strip().lower()
+    if provider == "none":
+        return None
     if provider == "mock":
         return MockModel()
     if provider == "openai":
@@ -87,7 +90,7 @@ def model_from_env() -> Model:
         provider = "claude"
         prefix, url, model = "ANTHROPIC", "https://api.anthropic.com", "claude-haiku-4-5"
     else:
-        raise ValueError("AGENT_MODEL_PROVIDER 应为 mock、openai 或 claude")
+        raise ValueError("AGENT_MODEL_PROVIDER 应为 none、mock、openai 或 claude")
     key = os.getenv(f"{prefix}_API_KEY", "").strip()
     if not key:
         raise ValueError(f"请设置 {prefix}_API_KEY")

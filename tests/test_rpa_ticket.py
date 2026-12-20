@@ -18,6 +18,15 @@ class TicketQueueTests(unittest.TestCase):
         self.store = self.enterContext(closing(Store(self.path)))
         self.queue = TicketQueue(self.store)
 
+    def test_ai_drafted_tickets_are_never_claimed(self):
+        run_id, _ = self.store.start_run("filehelper", "send1")
+        ai = self.store.enqueue_ai(run_id, "AI 草稿")
+        self.assertIsNotNone(ai)
+        self.assertFalse(self.queue.has_queued())
+        self.assertIsNone(self.queue.run_one(self.fail))
+        manual, _ = self.store.enqueue("filehelper", "人工", "manual-1")
+        self.assertEqual(self.queue.run_one(lambda claim: "blocked")["ticket_id"], manual["ticket_id"])
+
     def test_has_queued_peeks_without_claiming(self):
         self.assertFalse(self.queue.has_queued())
         ticket, _ = self.store.enqueue("filehelper", "文本", "peek")

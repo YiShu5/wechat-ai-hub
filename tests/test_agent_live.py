@@ -90,10 +90,10 @@ class LiveAgentTests(unittest.IsolatedAsyncioTestCase):
         self.insert(self.original, 42, "哪里集合？")
         self.original.commit()
         page = await self.wait_snapshot(
-            "/api/messages", lambda s: any(m["status"] == "queued" for m in s["messages"]),
+            "/api/messages", lambda s: any(m["status"] == "proposed" for m in s["messages"]),
             talker=self.room,
         )
-        queued = [m for m in page["messages"] if m["status"] == "queued"]
+        queued = [m for m in page["messages"] if m["status"] == "proposed"]
         self.assertEqual([m["content"] for m in queued], ["西门集合。"])
 
         # 新分库可以从较小的 local_id 重新计数，时间戳也可能早于刚刚读过的来信。

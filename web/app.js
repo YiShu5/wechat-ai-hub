@@ -80,8 +80,24 @@ function dateLabel(date) {
   return (today ? '今天 · ' : '') + day.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
 }
 
+function bubble(message) {
+  if (message.emoji_md5) {
+    const w = Math.min(message.emoji_width || 120, 160);
+    const h = message.emoji_width && message.emoji_height ? Math.round(w * message.emoji_height / message.emoji_width) : w;
+    return `<div class="bubble sticker"><img src="/api/emoji/${escape(message.emoji_md5)}" width="${w}" height="${h}" loading="lazy" alt="${escape(message.content)}" onerror="this.replaceWith(document.createTextNode(this.alt))"></div>`;
+  }
+  return `<div class="bubble">${escape(message.content || '[非文本消息]')}</div>`;
+}
+
 function receipt(message) {
   if (!message.is_from_me) return '';
+  if (message.status === 'proposed') {
+    const id = escape(message.ticket_id);
+    return `<span class="receipt proposal">AI 草稿，待你确认
+      <button type="button" class="approve" data-approve="${id}">同意发送</button>
+      <button type="button" data-edit="${id}">改一下</button>
+      <button type="button" data-reject="${id}">不发</button></span>`;
+  }
   const labels = {
     sending: '提交中', queued: '已排队', taken: '处理中', recorded: '已记录',
     blocked: '已拦截', dry_run: '演练通过', unconfirmed: '发送未确认，请人工核对',
@@ -121,10 +137,11 @@ function renderChat(jump = false) {
     const separator = date === lastDay ? '' : `<div class="date-line"><span>${escape(date)}</span></div>`;
     lastDay = date;
     const mine = message.is_from_me;
-    const sender = mine ? '我' : (message.sender_name || message.sender || chatName(chat));
-    return `${separator}<article class="message ${mine ? 'outgoing' : 'incoming'}">
+    const proposed = message.status === 'proposed';
+    const sender = proposed ? 'AI 草稿' : mine ? '我' : (message.sender_name || message.sender || chatName(chat));
+    return `${separator}<article class="message ${mine ? 'outgoing' : 'incoming'}${proposed ? ' proposed' : ''}">
       ${mine ? '<img class="avatar message-avatar" src="./assets/self.jpg" alt="">' : avatar(sender, false, 'message-avatar')}
-      <div class="message-body"><div class="message-meta"><span>${escape(sender)}</span><time>${timeLabel(message.timestamp)}</time></div><div class="bubble">${escape(message.content || '[非文本消息]')}</div>${receipt(message)}</div>
+      <div class="message-body"><div class="message-meta"><span>${escape(sender)}</span><time>${timeLabel(message.timestamp)}</time></div>${bubble(message)}${receipt(message)}</div>
     </article>`;
   }).join('');
   let notice = '';
@@ -384,7 +401,29 @@ thread.addEventListener('click', (event) => {
   const button = event.target.closest('[data-retry]');
   const message = button && outbox.get(button.dataset.retry);
   if (message?.status === 'failed' && message.talker === activeTalker()) submitMessage(message);
+  const decision = event.target.closest('[data-approve], [data-reject], [data-edit]');
+  if (decision) decideDraft(decision);
 });
+
+// 主人对 AI 草稿的决定。「同意发送」后才生成代发工单；「改一下」丢弃草稿并放进输入框由主人自己发。
+async function decideDraft(button) {
+  const { approve, reject, edit } = button.dataset;
+  const ticketId = Number(approve || reject || edit);
+  const draft = (messages || []).find((message) => message.ticket_id === ticketId);
+  button.closest('.proposal').querySelectorAll('button').forEach((btn) => { btn.disabled = true; });
+  try {
+    await api(approve ? 'draft/approve' : 'draft/reject', { ticket_id: ticketId });
+    if (edit && draft) {
+      input.value = draft.content;
+      syncInput();
+      input.focus();
+    }
+  } catch {
+    button.textContent = '操作失败，点此重试';
+    button.disabled = false;
+  }
+  loadMessages().catch(() => {});
+}
 
 const choices = { emoji: ['😊', '👍', '🌿', '🙌', '❤️', '👌', '🎉', '☕'], quick: ['好的，收到。', '我确认一下，稍后回复你。', '辛苦啦，谢谢！'] };
 $$('[data-pop]').forEach((btn) => btn.addEventListener('click', () => {

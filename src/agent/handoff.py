@@ -17,6 +17,10 @@ from src.server.store import Store
 logger = logging.getLogger(__name__)
 
 
+class DraftRejected(ValueError):
+    """草稿没能进入待确认：会话未托管、本轮已达上限、空稿或触及安全闸。"""
+
+
 class MessageSource(Protocol):
     def read_agent_messages(
         self, talker: str, after: dict[str, int] | None
@@ -44,7 +48,7 @@ class SessionRun:
 
 class HandoffAgent:
     def __init__(
-        self, source: MessageSource, store: Store, model: Model, gate: SendingGate,
+        self, source: MessageSource, store: Store, model: Model | None, gate: SendingGate,
         reporter: Reporter, changed: Callable[[], None],
         simulate_delivery: Callable[[str, str], ChatMessage] | None = None,
     ) -> None:
@@ -162,6 +166,52 @@ class HandoffAgent:
             self._schedule(run)
         return mode if talker in self.runs else None
 
+    def submit_draft(self, talker: str, content: str) -> dict:
+        """外部起草（主人叫 Claude Code）交来的草稿：过发送闸后进入待主人确认，不会直接代发。"""
+        run = self.runs.get(talker)
+        if run is None:
+            raise DraftRejected("这个会话没有转交给 AI，请先在协作台点「转交 AI」")
+        if run.opening_decisions:
+            raise DraftRejected("交接前有敏感来信待主人处理，不起草")
+        text = self.gate.prepare(content, run.sent_in_round)
+        if text is None:
+            raise DraftRejected(
+                f"本轮已提交 {run.sent_in_round} 条，达到上限" if run.sent_in_round >= self.gate.max_per_round
+                else "草稿去掉格式后为空")
+        if risk := self.gate.risk(text):
+            raise DraftRejected(f"草稿涉及{risk}，请主人自己回复")
+        ticket = self.store.enqueue_ai(run.run_id, text, round_count=run.sent_in_round + 1,
+                                       message_cursor=run.cursor)
+        if ticket is None:
+            raise DraftRejected("托管已结束")
+        self._discard_draft(run)
+        run.has_submitted = True
+        run.sent_in_round += 1
+        self.changed()
+        return ticket
+
+    def approve(self, ticket_id: int) -> dict | None:
+        """主人同意：草稿才成为可代发工单。托管已结束或草稿已处理过则返回 None。"""
+        ticket = self.store.approve_ai(ticket_id)
+        if ticket is None:
+            return None
+        if self.simulate_delivery:
+            echo = self.simulate_delivery(ticket["talker"], ticket["content"])
+            self.store.confirm_ai(ticket["ticket_id"], ticket["talker"], echo.source_db,
+                                  echo.local_id, echo.server_id)
+            self.notify()
+        self.changed()
+        return ticket
+
+    def reject(self, ticket_id: int) -> dict | None:
+        ticket = self.store.reject_ai(ticket_id)
+        if ticket is None:
+            return None
+        if run := self.runs.get(ticket["talker"]):
+            run.sent_in_round = max(0, run.sent_in_round - 1)  # 不发的草稿不占本轮额度。
+        self.changed()
+        return ticket
+
     @staticmethod
     def _discard_draft(run: SessionRun) -> None:
         task, run.draft = run.draft, None
@@ -173,8 +223,8 @@ class HandoffAgent:
         if run.opening_decisions:
             self.finish(run.talker, "交接前仍有敏感来信待处理，已交回人工", run.opening_decisions)
             return
-        if run.sent_in_round >= self.gate.max_per_round:
-            return
+        if self.model is None or run.sent_in_round >= self.gate.max_per_round:
+            return  # 没配模型时由外部（主人叫 Claude Code）起草，经 submit_draft 交来。
         run.draft = asyncio.create_task(self._reply(run))
         self.tasks.add(run.draft)
         run.draft.add_done_callback(self.tasks.discard)
@@ -205,7 +255,8 @@ class HandoffAgent:
         risk = None
         for row in rows:
             if row.is_from_me:
-                if self.store.is_ai_echo(run.talker, row.source_db, row.local_id, row.server_id):
+                if self.store.is_ai_echo(run.talker, row.source_db, row.local_id, row.server_id,
+                                         row.content):
                     continue
                 owner_spoke = True
                 break
@@ -271,11 +322,6 @@ class HandoffAgent:
                 return
             run.has_submitted = True
             run.sent_in_round += 1
-            if self.simulate_delivery:
-                echo = self.simulate_delivery(run.talker, text)
-                self.store.confirm_ai(ticket["ticket_id"], run.talker, echo.source_db,
-                                      echo.local_id, echo.server_id)
-                self.notify()
             self.changed()
         except Exception:
             if run.draft is task:

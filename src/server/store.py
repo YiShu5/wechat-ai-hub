@@ -186,7 +186,7 @@ class Store:
         with self._lock:
             row = self._db.execute(
                 """SELECT round_count, message_cursor FROM tickets
-                   WHERE talker = ? AND status = 'recorded' AND round_count IS NOT NULL
+                   WHERE talker = ? AND status IN ('recorded', 'delivered') AND round_count IS NOT NULL
                    ORDER BY ticket_id DESC LIMIT 1""", (talker,)
             ).fetchone()
         return (row["round_count"], json.loads(row["message_cursor"])) if row else None
@@ -195,24 +195,50 @@ class Store:
         self, run_id: str, content: str, *, round_count: int = 1,
         message_cursor: dict[str, int] | None = None,
     ) -> dict[str, Any] | None:
-        """只有这轮托管仍然有效才能入队，旧模型任务的迟到回复无法进入新托管。"""
+        """AI 草稿只以 proposed 入库：代发执行器只领 queued，必须主人逐条 approve_ai。
+
+        只有这轮托管仍然有效才能入库，旧任务的迟到草稿无法进入新托管。
+        """
         with self.transaction() as db:
             created_ns = time.time_ns()
             row = db.execute(
                 """INSERT INTO tickets
-                   (talker, run_id, content, cid, timestamp, created_ns, round_count, message_cursor)
-                   SELECT talker, run_id, ?, ?, ?, ?, ?, ? FROM agent_runs
+                   (talker, run_id, content, cid, status, timestamp, created_ns, round_count,
+                    message_cursor)
+                   SELECT talker, run_id, ?, ?, 'proposed', ?, ?, ?, ? FROM agent_runs
                    WHERE run_id = ? AND ended_at IS NULL
                    RETURNING ticket_id, cid, talker, content, status, timestamp""",
                 (content, uuid4().hex, created_ns // 1_000_000_000, created_ns,
                  round_count, json.dumps(message_cursor or {}), run_id),
             ).fetchone()
+            return dict(row) if row is not None else None
+
+    def approve_ai(self, ticket_id: int) -> dict[str, Any] | None:
+        """主人同意一条草稿：仅当它仍待确认且所属托管仍有效，才转为可代发的 queued。"""
+        with self.transaction() as db:
+            row = db.execute(
+                """UPDATE tickets SET status = 'queued'
+                   WHERE ticket_id = ? AND status = 'proposed' AND run_id IN
+                     (SELECT run_id FROM agent_runs WHERE ended_at IS NULL)
+                   RETURNING ticket_id, cid, talker, content, status, timestamp""",
+                (ticket_id,),
+            ).fetchone()
             if row is None:
                 return None
             ticket = dict(row)
-            if self._queue is not None and ticket["status"] == "queued":
+            if self._queue is not None:
                 self._queue.publish(ticket, new=True)
             return ticket
+
+    def reject_ai(self, ticket_id: int) -> dict[str, Any] | None:
+        with self.transaction() as db:
+            row = db.execute(
+                """UPDATE tickets SET status = 'cancelled'
+                   WHERE ticket_id = ? AND status = 'proposed'
+                   RETURNING ticket_id, cid, talker, content, status, timestamp""",
+                (ticket_id,),
+            ).fetchone()
+            return dict(row) if row is not None else None
 
     def confirm_ai(
         self, ticket_id: int, talker: str, source_db: str | None, local_id: int | None,
@@ -228,21 +254,46 @@ class Store:
                 """UPDATE OR IGNORE tickets
                    SET status = 'recorded', source_db = ?, local_id = ?, server_id = ?
                    WHERE ticket_id = ? AND talker = ? AND run_id IS NOT NULL
-                     AND (status = 'queued' OR (status = 'recorded' AND source_db IS ?
+                     AND (status IN ('queued', 'taken', 'delivered', 'unconfirmed')
+                          OR (status = 'recorded' AND source_db IS ?
                                                AND local_id IS ? AND server_id IS ?))""",
                 (source_db, local_id, server_id, ticket_id, talker, source_db, local_id, server_id),
             ).rowcount == 1
 
     def is_ai_echo(
-        self, talker: str, source_db: str | None, local_id: int | None, server_id: int | None
+        self, talker: str, source_db: str | None, local_id: int | None, server_id: int | None,
+        content: str | None = None,
     ) -> bool:
-        with self._lock:
-            return self._db.execute(
-                """SELECT 1 FROM tickets WHERE talker = ? AND status = 'recorded'
-                     AND run_id IS NOT NULL AND (server_id = ? OR
+        """这条「我发的」消息是否是本程序代发的 AI 回复。
+
+        桌面代发不知道新消息的库内编号，所以已同意的 AI 工单第一次在库里见到同文消息时，
+        把这一行绑定为它的回执；之后只认这一行，主人再发同样的话仍算插话。
+        """
+        with self._lock, self._db:
+            if self._db.execute(
+                """SELECT 1 FROM tickets WHERE talker = ? AND run_id IS NOT NULL
+                     AND status IN ('recorded', 'queued', 'taken', 'delivered', 'unconfirmed')
+                     AND (server_id = ? OR
                        (source_db = ? AND local_id = ? AND (server_id IS NULL OR ? IS NULL)))""",
                 (talker, server_id or None, source_db, local_id or None, server_id or None),
-            ).fetchone() is not None
+            ).fetchone():
+                return True
+            if content is None or not (local_id or server_id):
+                return False
+            row = self._db.execute(
+                """SELECT ticket_id FROM tickets WHERE talker = ? AND run_id IS NOT NULL
+                     AND content = ? AND status IN ('queued', 'taken', 'delivered', 'unconfirmed')
+                     AND local_id IS NULL AND server_id IS NULL
+                   ORDER BY ticket_id LIMIT 1""",
+                (talker, content),
+            ).fetchone()
+            if row is None:
+                return False
+            self._db.execute(
+                "UPDATE OR IGNORE tickets SET source_db = ?, local_id = ?, server_id = ? WHERE ticket_id = ?",
+                (source_db if local_id else None, local_id or None, server_id or None, row["ticket_id"]),
+            )
+            return True
 
     def finish_run(self, run_id: str, reason: str, decisions: Sequence[str] = ()) -> bool:
         with self._lock, self._db:
@@ -256,7 +307,7 @@ class Store:
         ).rowcount
         if changed:
             self._db.execute(
-                "UPDATE tickets SET status = 'cancelled' WHERE run_id = ? AND status = 'queued'",
+                "UPDATE tickets SET status = 'cancelled' WHERE run_id = ? AND status IN ('queued', 'proposed')",
                 (run_id,),
             )
         return changed == 1

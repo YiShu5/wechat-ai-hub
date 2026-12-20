@@ -267,3 +267,14 @@ h1, h2, p { margin: 0; }
   .report-card dl { margin: 13px; }
   .report-line { grid-template-columns: 82px 1fr; }
 }
+
+/* AI 草稿：虚线气泡，主人确认前不会发出。 */
+.proposed .bubble { background: #fff; border: 1px dashed #7fb08f; }
+.receipt.proposal { flex-wrap: wrap; gap: 6px; font-size: 12px; color: #4f6b55; }
+.receipt.proposal button { font-size: 12px; text-decoration: none; border: 1px solid #c8d8cb; border-radius: 6px; padding: 2px 8px; color: #3e5a45; background: #fff; }
+.receipt.proposal button.approve { color: #fff; background: var(--green); border-color: var(--green); }
+.receipt.proposal button:disabled { opacity: .5; }
+
+/* 表情：不要气泡底色，按原尺寸（最宽 160）显示。 */
+.bubble.sticker, .outgoing .bubble.sticker { background: transparent; border: 0; box-shadow: none; padding: 0; }
+.bubble.sticker img { display: block; max-width: 160px; height: auto; border-radius: 6px; }

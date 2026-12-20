@@ -17,7 +17,8 @@ logger = logging.getLogger(__name__)
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 # recorded/delivered 都是已在消息库核实；其余为代发执行器（src/rpa）的终态或中间态。
 _STATUS_LABELS = {
-    "recorded": "已回库", "delivered": "已送达", "cancelled": "已取消", "queued": "待确认",
+    "recorded": "已回库", "delivered": "已送达", "cancelled": "已取消", "proposed": "待确认",
+    "queued": "已同意待代发",
     "taken": "代发中", "blocked": "已拦截未发出", "unconfirmed": "未确认，请人工核对",
     "dry_run": "演练未发出",
 }

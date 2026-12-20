@@ -8,16 +8,18 @@ from pathlib import Path
 from typing import Annotated
 from weakref import WeakValueDictionary
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from src.agent.gate import SendingGate
-from src.agent.handoff import HandoffAgent
+from src.agent.handoff import DraftRejected, HandoffAgent
 from src.agent.model import Model, model_from_env
 from src.agent.reporter import Reporter
 from src.reader import SessionSummary, WeChatReader
 from src.server.models import (
+    DraftDecision,
+    DraftRequest,
     HandoffRequest,
     HandoffResult,
     Identifier,
@@ -32,6 +34,7 @@ from src.server.models import (
     Session,
     SessionsResult,
 )
+from src.server.emoji import MD5, EmojiStore, media_type, parse_emoji
 from src.server.source import MockMessage, MockSource, open_source
 from src.server.store import CidConflict, Store
 
@@ -68,6 +71,7 @@ class Hub:
     store: Store
     clock: VersionClock
     agent: HandoffAgent
+    emoji: EmojiStore
     writes: WeakValueDictionary[str, asyncio.Lock] = field(default_factory=WeakValueDictionary)
 
     def write_lock(self, talker: str) -> asyncio.Lock:
@@ -109,10 +113,13 @@ def create_app(
             with closing(Store(path)) as store:
                 reporter = Reporter((archive_dir or tickets_dir / "archives") / account)
                 agent = HandoffAgent(
-                    source, store, agent_model or model_from_env(), sending_gate or SendingGate.from_env(),
+                    # 真实账号默认不自动起草（不写假回复），草稿由主人叫 Claude Code 交来。
+                    source, store,
+                    agent_model or model_from_env("mock" if isinstance(source, MockSource) else "none"),
+                    sending_gate or SendingGate.from_env(),
                     reporter, clock.bump, source.record_self if isinstance(source, MockSource) else None,
                 )
-                hub = Hub(source, store, clock, agent)
+                hub = Hub(source, store, clock, agent, EmojiStore(tickets_dir / "media" / "emoji"))
                 agent.start()
 
                 # SQLite 的 data_version 仅因其他连接提交而变化，能看到独立 RPA 进程的回执。
@@ -180,7 +187,15 @@ def create_app(
         for row in rows:
             # 真实快照只有秒精度，同秒时保留 Reader 顺序，并排在该秒的待发工单前。
             timestamp_ns = row.timestamp_ns if isinstance(row, MockMessage) else row.timestamp * 10**9
-            timeline.append((timestamp_ns, Message.model_validate(row, from_attributes=True)))
+            message = Message.model_validate(row, from_attributes=True)
+            if row.msg_type == 47 and (emoji := parse_emoji(row.content)):
+                hub.emoji.remember(emoji)
+                # 表情只给前端 md5 与尺寸；原始 XML 不再下发。
+                message = message.model_copy(update={
+                    "content": f"[表情] {emoji.desc}" if emoji.desc else "[表情]",
+                    "emoji_md5": emoji.md5, "emoji_width": emoji.width, "emoji_height": emoji.height,
+                })
+            timeline.append((timestamp_ns, message))
         tickets = await run_in_threadpool(hub.store.pending, talker, limit)
         for ticket in tickets:
             queued = Message(
@@ -195,6 +210,16 @@ def create_app(
         timeline.sort(key=lambda entry: entry[0])
         return MessagesResult(version=version, messages=[msg for _, msg in timeline[-limit:]])
 
+    @app.get("/api/emoji/{md5}")
+    async def emoji(md5: str) -> Response:
+        if not MD5.fullmatch(md5):
+            raise HTTPException(404, "无效的表情编号")
+        data = await run_in_threadpool(hub.emoji.get, md5)
+        if data is None:
+            raise HTTPException(404, "表情暂不可用")
+        return Response(data, media_type=media_type(data),
+                        headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
     @app.get("/api/poll")
     async def poll(since: Annotated[int, Query(ge=0)]) -> PollResult:
         return await hub.clock.poll(since, poll_timeout)
@@ -208,6 +233,29 @@ def create_app(
             except CidConflict as exc:
                 raise HTTPException(409, str(exc)) from exc
             return SendResult(version=hub.clock.version, ticket=ticket)
+
+    @app.post("/api/draft")
+    async def draft(body: DraftRequest) -> SendResult:
+        async with hub.write_lock(body.talker):
+            try:
+                ticket = hub.agent.submit_draft(body.talker, body.content)
+            except DraftRejected as exc:
+                raise HTTPException(409, str(exc)) from exc
+            return SendResult(version=hub.clock.version, ticket=ticket)
+
+    @app.post("/api/draft/approve")
+    async def approve_draft(body: DraftDecision) -> SendResult:
+        ticket = hub.agent.approve(body.ticket_id)
+        if ticket is None:
+            raise HTTPException(409, "这条草稿已处理过，或托管已结束")
+        return SendResult(version=hub.clock.version, ticket=ticket)
+
+    @app.post("/api/draft/reject")
+    async def reject_draft(body: DraftDecision) -> SendResult:
+        ticket = hub.agent.reject(body.ticket_id)
+        if ticket is None:
+            raise HTTPException(409, "这条草稿已处理过")
+        return SendResult(version=hub.clock.version, ticket=ticket)
 
     @app.post("/api/handoff")
     async def handoff(body: HandoffRequest) -> HandoffResult:

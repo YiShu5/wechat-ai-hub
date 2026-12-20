@@ -20,6 +20,15 @@ class SendRequest(BaseModel):
     cid: Identifier
 
 
+class DraftRequest(BaseModel):
+    talker: Identifier
+    content: Content
+
+
+class DraftDecision(BaseModel):
+    ticket_id: int
+
+
 class HandoffRequest(BaseModel):
     talker: Identifier
     mode: HandoffMode | Literal["manual"]
@@ -42,7 +51,7 @@ class Ticket(BaseModel):
     talker: str
     content: str
     cid: str
-    status: TicketStatus
+    status: TicketStatus | Literal["cancelled", "recorded"]
     timestamp: int
 
 
@@ -60,6 +69,9 @@ class Message(BaseModel):
     cid: str | None = None
     ticket_id: int | None = None
     status: Literal["recorded"] | TicketStatus = "recorded"
+    emoji_md5: str | None = None
+    emoji_width: int | None = None
+    emoji_height: int | None = None
 
 
 class PollResult(BaseModel):

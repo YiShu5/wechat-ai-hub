@@ -15,7 +15,8 @@ if TYPE_CHECKING:
     from src.server.store import Store
 
 FinalStatus = Literal["delivered", "unconfirmed", "blocked", "dry_run"]
-TicketStatus = Literal["queued", "taken"] | FinalStatus
+# proposed：AI 草稿，等主人在协作台同意；执行器只领 queued，永远不碰 proposed。
+TicketStatus = Literal["proposed", "queued", "taken"] | FinalStatus
 
 log = logging.getLogger(__name__)
 
@@ -155,7 +156,9 @@ class TicketQueue:
     def has_queued(self) -> bool:
         """只读窥视：是否有待领取的工单。常驻执行器据此决定要不要等用户停手。"""
         with self.store.transaction() as db:
-            return db.execute("SELECT 1 FROM tickets WHERE status = 'queued' LIMIT 1").fetchone() is not None
+            return db.execute(
+                "SELECT 1 FROM tickets WHERE status = 'queued' LIMIT 1"
+            ).fetchone() is not None
 
     def run_one(self, execute: Callable[[dict[str, Any]], FinalStatus]) -> dict[str, Any] | None:
         """处理至多一张工单。另一执行器正在工作或队列为空时返回 None。"""

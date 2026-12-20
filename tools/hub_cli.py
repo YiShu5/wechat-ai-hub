@@ -7,8 +7,11 @@
 子命令：
   sessions [--managed] [--limit N]   列最近会话；--managed 只列 AI 接管/跟进中的
   read <talker> [--limit N]          读某会话最近 N 条（从旧到新）
-  send <talker> <content> [--cid X]  把一条草稿投进代发队列（RPA 去发、回库核实）
-                                     ⚠️ 真发给真人——必须先经主人确认再调
+  emoji <md5> [--out PATH]           把表情图存到本机文件并打印路径（read 输出里的 emoji:md5）
+  draft <talker> <content>           把 AI 草稿交到协作台，等主人点「同意发送」才代发
+                                     （会话须已「转交 AI」；不同意就不会发出）
+  send <talker> <content> [--cid X]  直接投进代发队列（RPA 去发、回库核实）
+                                     ⚠️ 真发给真人——必须先经主人在对话里明确同意再调
 
 示例：
   python3 tools/hub_cli.py sessions --managed
@@ -80,7 +83,10 @@ def cmd_read(a):
     print(f"# {a.talker} 最近 {len(ms)} 条（从旧到新）")
     for mo in ms:
         who = "我" if mo.get("is_from_me") else (mo.get("sender_name") or mo.get("sender") or "?")
-        print(f"[{mo.get('timestamp')}] {who}: {_render(mo)}")
+        text = _render(mo)
+        if mo.get("emoji_md5"):
+            text += f" (emoji:{mo['emoji_md5']})"  # 用 `emoji <md5>` 取图来看
+        print(f"[{mo.get('timestamp')}] {who}: {text}")
 
 
 def cmd_send(a):
@@ -89,11 +95,37 @@ def cmd_send(a):
     print(json.dumps(r, ensure_ascii=False, indent=2))
 
 
+def cmd_emoji(a):
+    """把表情图存到本机文件，打印路径，方便 Claude Code 用 Read 看图。"""
+    out = a.out or os.path.join(os.getenv("TMPDIR", "/tmp"), f"hub-emoji-{a.md5}")
+    try:
+        with urllib.request.urlopen(f"{BASE}/api/emoji/{a.md5}", timeout=25) as r:
+            data, kind = r.read(), r.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as e:
+        print(f"取不到表情：HTTP {e.code}（先用 read 读到这条消息，hub 才知道去哪下载）", file=sys.stderr); sys.exit(1)
+    ext = {"image/gif": ".gif", "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(kind, "")
+    with open(out + ext, "wb") as f:
+        f.write(data)
+    print(out + ext)
+
+
+def cmd_draft(a):
+    try:
+        r = _post("/api/draft", {"talker": a.talker, "content": a.content})
+    except urllib.error.HTTPError as e:
+        detail = json.loads(e.read() or b"{}").get("detail", e.reason)
+        print(f"未交出草稿：{detail}", file=sys.stderr); sys.exit(1)
+    t = r["ticket"]
+    print(f"草稿 #{t['ticket_id']} 已送到协作台，等主人点「同意发送」：\n{t['content']}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="wechat-ai-hub 读写桥")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("sessions"); p.add_argument("--managed", action="store_true"); p.add_argument("--limit", type=int, default=50); p.set_defaults(fn=cmd_sessions)
     p = sub.add_parser("read"); p.add_argument("talker"); p.add_argument("--limit", type=int, default=30); p.set_defaults(fn=cmd_read)
+    p = sub.add_parser("emoji"); p.add_argument("md5"); p.add_argument("--out", default=None); p.set_defaults(fn=cmd_emoji)
+    p = sub.add_parser("draft"); p.add_argument("talker"); p.add_argument("content"); p.set_defaults(fn=cmd_draft)
     p = sub.add_parser("send"); p.add_argument("talker"); p.add_argument("content"); p.add_argument("--cid", default=None); p.set_defaults(fn=cmd_send)
     a = ap.parse_args()
     try:

@@ -111,6 +111,11 @@ class TestStore(unittest.TestCase):
         run_id, _ = store.start_run("a", "no_send1")
         first = store.enqueue_ai(run_id, "收到")
         second = store.enqueue_ai(run_id, "收到")
+        self.assertEqual(first["status"], "proposed")
+        self.assertFalse(store.confirm_ai(first["ticket_id"], "a", "main", 4, 40))  # 未经同意不能回执
+        self.assertEqual(store.approve_ai(first["ticket_id"])["status"], "queued")
+        self.assertIsNone(store.approve_ai(first["ticket_id"]))
+        store.approve_ai(second["ticket_id"])
         with self.assertRaises(CidConflict):
             store.enqueue("a", "收到", first["cid"])
         self.assertFalse(store.confirm_ai(manual["ticket_id"], "a", "main", 4, 40))
@@ -143,6 +148,7 @@ class TestStore(unittest.TestCase):
                 store.record_incoming(old, 3)
                 sent = store.enqueue_ai(old, "已经回库")
                 waiting = store.enqueue_ai(old, "还在排队")
+                store.approve_ai(sent["ticket_id"])
                 store.confirm_ai(sent["ticket_id"], "group", "db", 5, 15)
                 store.enqueue_ai(other, "另一群的消息")
                 words = ["  给我转账。\n别填错！  "]
@@ -170,6 +176,25 @@ class TestStore(unittest.TestCase):
             self.assertEqual((report["confirmed_count"], report["cancelled_count"]), (1, 1))
             reopened.mark_archived(old)
             self.assertEqual(reopened.pending_reports(), [])
+
+    def test_ai_draft_waits_for_owner_and_binds_desktop_echo_by_text(self):
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        run_id, _ = store.start_run("a", "send1")
+        kept = store.enqueue_ai(run_id, "好的")
+        dropped = store.enqueue_ai(run_id, "不要")
+        self.assertEqual(store.reject_ai(dropped["ticket_id"])["status"], "cancelled")
+        self.assertIsNone(store.approve_ai(dropped["ticket_id"]))
+        # 待确认的草稿不认领库里同文消息：那是主人自己发的。
+        self.assertFalse(store.is_ai_echo("a", "main", 7, 70, "好的"))
+        store.approve_ai(kept["ticket_id"])
+        self.assertTrue(store.is_ai_echo("a", "main", 7, 70, "好的"))
+        self.assertTrue(store.is_ai_echo("a", "main", 7, 70, "好的"))
+        # 绑定一次后，主人再发同样的话算插话。
+        self.assertFalse(store.is_ai_echo("a", "main", 8, 80, "好的"))
+        late = store.enqueue_ai(run_id, "晚到")
+        store.finish_run(run_id, "主人切回人工")
+        self.assertIsNone(store.approve_ai(late["ticket_id"]))
 
     def test_finish_and_enqueue_across_connections_never_leave_ai_message_queued(self):
         with tempfile.TemporaryDirectory() as root:
