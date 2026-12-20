@@ -203,6 +203,20 @@ class TestVision(unittest.TestCase):
         self.assertEqual(Layout(list(LAYOUT.window_size), list(LAYOUT.title), list(LAYOUT.composer),
                                 list(LAYOUT.send_button)), LAYOUT)
 
+    def test_layout_follows_window_edges_when_resized(self):
+        calibrated = Layout((879, 833), (302, 17, 700, 37), (309, 666, 864, 780), (800, 782, 855, 804))
+        self.assertIs(calibrated.fit((879.0, 833.0)), calibrated)
+        small = calibrated.fit((720, 640))
+        # 左缘不动；标题、输入框右缘与发送键跟着右边走；输入框与发送键跟着底边走。
+        self.assertEqual(small, Layout((720, 640), (302, 17, 541, 37), (309, 473, 705, 587),
+                                       (641, 589, 696, 611)))
+        # 发送键离右下角的距离与校准时相同。
+        self.assertEqual((879 - 855, 833 - 804), (720 - small.send_button[2], 640 - small.send_button[3]))
+        with self.assertRaises(DesktopBlocked):
+            calibrated.fit((400, 300))  # 放不下输入框
+        with self.assertRaises(DesktopBlocked):
+            calibrated.fit((720.5, 640))
+
     @unittest.skipUnless(sys.platform == "darwin", "native event construction")
     def test_native_events_use_private_source_and_target_point_without_posting(self):
         import AppKit

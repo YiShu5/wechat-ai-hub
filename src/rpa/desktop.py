@@ -51,6 +51,29 @@ class Layout:
             if rect[0] < self.composer[0] - slack or rect[2] > self.composer[2]:
                 raise ValueError("标题与发送按钮必须位于同一聊天正文栏内")
 
+    def fit(self, size: tuple[float, float]) -> "Layout":
+        """按窗口边缘把校准区域推算到当前窗口尺寸。
+
+        微信的布局：左侧会话栏宽度不随窗口变，标题贴着聊天栏顶部，输入框是底部一块
+        固定高度的区域，发送键钉在右下角。所以左边缘的 x 不动；标题与输入框的右边缘、
+        发送键整体跟着窗口右边走；输入框与发送键跟着窗口底边走。推算出的区域照样要
+        通过标题识别、绿色发送键与全文核对，对不上就拦截，不会因此点错。
+        """
+        w, h = (round(v) for v in size)
+        if (w, h) == self.window_size:
+            return self
+        if (w, h) != tuple(size):
+            raise DesktopBlocked("微信窗口尺寸不是整点")
+        dw, dh = w - self.window_size[0], h - self.window_size[1]
+        tl, tt, tr, tb = self.title
+        cl, ct, cr, cb = self.composer
+        bl, bt, br, bb = self.send_button
+        try:
+            return Layout((w, h), (tl, tt, tr + dw, tb), (cl, ct + dh, cr + dw, cb + dh),
+                          (bl + dw, bt + dh, br + dw, bb + dh))
+        except ValueError:
+            raise DesktopBlocked("微信窗口太小，放不下标题、输入框和发送键") from None
+
     def crop(self, frame: Image.Image, rect: Rect) -> Image.Image:
         sx = frame.width / self.window_size[0]
         sy = frame.height / self.window_size[1]
@@ -69,6 +92,41 @@ class Window:
 
     def center(self, rect: Rect) -> Point:
         return self.origin[0] + (rect[0] + rect[2]) / 2, self.origin[1] + (rect[1] + rect[3]) / 2
+
+
+def _dump_debug(debug_dir: Path | None, frame: Image.Image, layout: "Layout") -> None:
+    """拦截时把整窗截图与三块核对区域存到本机（tickets/debug，已被 .gitignore 忽略），便于排查。"""
+    if debug_dir is None:
+        return
+    try:
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        frame.save(debug_dir / f"{stamp}-window.png")
+        for name in ("title", "composer", "send_button"):
+            layout.crop(frame, getattr(layout, name)).save(debug_dir / f"{stamp}-{name}.png")
+    except Exception:
+        pass
+
+
+MAIN_WINDOW_NAMES = ("微信", "WeChat")
+
+
+def _main_window(rows, pid: int) -> Window:
+    """微信最上层的普通窗口必须是聊天主窗口。
+
+    「搜索聊天记录」、图片查看、独立聊天等窗口也是 layer 0，若排在最前，按聊天主窗口的
+    布局去核对和点击就会落在别的窗口上，所以一律拦截，请主人先关掉。窗口名需要屏幕
+    录制权限才能读到；读不到也拦截。
+    """
+    for row in rows:
+        if row["kCGWindowOwnerPID"] == pid and row["kCGWindowLayer"] == 0 and row["kCGWindowAlpha"] > 0:
+            name = row.get("kCGWindowName")
+            if name not in MAIN_WINDOW_NAMES:
+                raise DesktopBlocked(
+                    f"微信最前面是「{name}」窗口，不是聊天主窗口，请先关掉它" if name
+                    else "无法确认最前面的微信窗口是聊天主窗口")
+            return _window(row)
+    raise DesktopBlocked("没有找到前台微信窗口")
 
 
 def _window(row) -> Window:
@@ -114,7 +172,9 @@ class MacDesktop:
     def __init__(self, layout: Layout, db_storage_dir: Path, *, reader: Recognizer = recognize,
                  box_reader: BoxReader = recognize_boxes):
         self.db_storage_dir = db_storage_dir
-        self.layout = layout
+        self.debug_dir: Path | None = None  # 命令行代发设为 tickets/debug；测试中不落盘
+        self.calibration = layout
+        self.layout = layout  # 每次读取前台窗口时按其实际尺寸重新推算
         self.reader = reader
         self.box_reader = box_reader
 
@@ -131,14 +191,9 @@ class MacDesktop:
         if app is None or app.bundleIdentifier() != "com.tencent.xinWeChat":
             raise DesktopBlocked("微信没有位于前台")
         rows = q.CGWindowListCopyWindowInfo(q.kCGWindowListOptionOnScreenOnly, q.kCGNullWindowID)
-        for row in rows or ():
-            if (row["kCGWindowOwnerPID"] == app.processIdentifier()
-                    and row["kCGWindowLayer"] == 0 and row["kCGWindowAlpha"] > 0):
-                win = _window(row)
-                if win.size != self.layout.window_size:
-                    raise DesktopBlocked("微信窗口尺寸与校准记录不符")
-                return win, rows
-        raise DesktopBlocked("没有找到前台微信窗口")
+        win = _main_window(rows or (), app.processIdentifier())
+        self.layout = self.calibration.fit(win.size)
+        return win, rows
 
     def _guard(self, window: Window, rect: Rect, checkpoint: Checkpoint):
         front, rows = self._front()
@@ -370,9 +425,20 @@ class MacDesktop:
         scale = frame.width / self.layout.window_size[0]
         button = self.layout.crop(frame, self.layout.send_button)
         caret = round(2 * scale) if allow_caret else 0
-        empty = blank_editor(editor, caret) or placeholder_only(editor, caret, self.reader)
-        if not empty or green_button(button) or not read_exact(button, "发送", self.reader):
-            raise DesktopBlocked("输入框已有草稿或发送控件无法确认")
+        problem = None
+        if not (blank_editor(editor, caret) or placeholder_only(editor, caret, self.reader)):
+            problem = "输入框里已有文字（可能是没发出的草稿）"
+        elif green_button(button):
+            problem = "发送键是绿色的，输入框里可能有草稿"
+        else:
+            try:
+                if not read_exact(button, "发送", self.reader):
+                    problem = "发送键位置上没认出「发送」二字"
+            except DesktopBlocked:
+                problem = "发送键位置上没认出「发送」二字"
+        if problem:
+            _dump_debug(self.debug_dir, frame, self.layout)
+            raise DesktopBlocked(problem)
 
     def send(self, window, expected_title, content, checkpoint, before_click) -> None:
         frame = self._frame(window, expected_title, checkpoint)

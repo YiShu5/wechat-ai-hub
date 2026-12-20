@@ -179,3 +179,21 @@ class SettledPopupTests(unittest.TestCase):
         patch("src.rpa.desktop._owned_rows", return_value=[]).start()
         with self.assertRaises(DesktopBlocked):
             self.desktop._settled_popup(Mock(), WINDOW, 90, Mock())
+
+
+class MainWindowTests(unittest.TestCase):
+    def rows(self, *names):
+        return [{"kCGWindowOwnerPID": 7, "kCGWindowLayer": 0, "kCGWindowAlpha": 1, "kCGWindowNumber": n,
+                 "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 720, "Height": 640}, "kCGWindowName": name}
+                for n, name in enumerate(names, 1)]
+
+    def test_only_the_main_chat_window_in_front_is_accepted(self):
+        from src.rpa.desktop import _main_window
+        self.assertEqual(_main_window(self.rows("微信", "搜索聊天记录"), 7).number, 1)
+        with self.assertRaisesRegex(DesktopBlocked, "搜索聊天记录"):
+            _main_window(self.rows("搜索聊天记录", "微信"), 7)
+        with self.assertRaisesRegex(DesktopBlocked, "无法确认"):
+            _main_window(self.rows(None), 7)
+        with self.assertRaises(DesktopBlocked):
+            _main_window(self.rows("微信"), 8)
+

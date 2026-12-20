@@ -52,8 +52,10 @@ def main() -> None:
         reader = WeChatReader(db_storage_dir=args.db_storage_dir, keys_path=args.keys_path)
         reader.load_keys()
         gate = IdleGate()
+        desktop = MacDesktop(layout, reader.db_storage_dir)
+        desktop.debug_dir = PROJECT_ROOT / "tickets" / "debug"
         sender = Sender(
-            reader, MacDesktop(layout, reader.db_storage_dir), gate,
+            reader, desktop, gate,
             test_sessions=dict(args.test_session), any_contact=args.any_contact,
             dry_run=args.dry_run,
         )
