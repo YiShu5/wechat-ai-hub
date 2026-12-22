@@ -4,8 +4,13 @@
   uv run --locked python tools/capture_probe.py
 """
 
+import sys
+from pathlib import Path
+
 import Quartz
 from PIL import ImageStat
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 直接当脚本跑时也能找到 src
 
 from src.rpa.desktop import MacDesktop, _window
 
