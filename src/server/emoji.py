@@ -73,16 +73,22 @@ def _allowed(url: str) -> bool:
             and any(host.endswith(suffix) for suffix in ALLOWED_HOST_SUFFIXES))
 
 
-def aes_cbc_decrypt(data: bytes, key: bytes) -> bytes | None:
-    """AES-CBC 解密（PKCS7），key 兼作 iv。用系统 CommonCrypto，不引入额外依赖。"""
+def aes_decrypt(data: bytes, key: bytes, iv: bytes | None = None) -> bytes | None:
+    """AES 解密（PKCS7）：给 iv 用 CBC，不给用 ECB。用系统 CommonCrypto，不引入额外依赖。"""
     if len(key) not in (16, 24, 32) or not data or len(data) % 16:
         return None
     lib = ctypes.CDLL("/usr/lib/libSystem.dylib")
     out = ctypes.create_string_buffer(len(data) + 16)
     moved = ctypes.c_size_t()
-    status = lib.CCCrypt(1, 0, 1, key, len(key), key[:16], data, len(data), out, len(out),
+    options = 1 if iv is not None else 3  # kCCOptionPKCS7Padding，ECB 再加 kCCOptionECBMode
+    status = lib.CCCrypt(1, 0, options, key, len(key), iv, data, len(data), out, len(out),
                          ctypes.byref(moved))
     return out.raw[:moved.value] if status == 0 else None
+
+
+def aes_cbc_decrypt(data: bytes, key: bytes) -> bytes | None:
+    """表情用的 AES-CBC：key 兼作 iv。"""
+    return aes_decrypt(data, key, key[:16])
 
 
 class EmojiStore:

@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
@@ -30,6 +30,8 @@ from src.reader.snapshot import (
 # 仅匹配微信 4.x 主消息分库：message_0.db / message_1.db ...
 # 自动排除 biz_message_0.db、media_0.db、message_fts.db、-wal、-shm 等其他文件
 _MESSAGE_SHARD_RE = re.compile(r"^message_(\d+)\.db$")
+# 图片消息的 packed_info_data（protobuf）里带着本机附件的文件名
+_IMAGE_NAME_RE = re.compile(rb"[0-9a-f]{32}")
 
 
 class KeysNotFoundError(FileNotFoundError):
@@ -77,6 +79,7 @@ class ChatMessage:
     timestamp: int
     is_from_me: bool
     source_db: str
+    image_name: str | None = field(default=None, kw_only=True)
 
 
 def message_table_name(talker_username: str) -> str:
@@ -439,6 +442,11 @@ class WeChatReader:
                     if "message_content" in cols
                     else "''"
                 )
+                packed_col = (
+                    f"CASE WHEN ({type_col} & 4294967295) = 3 THEN packed_info_data END"
+                    if "packed_info_data" in cols
+                    else "NULL"
+                )
 
                 if after_local_id is None:
                     selection = f"ORDER BY {ts_col} DESC, {local_id_col} DESC LIMIT ?"
@@ -448,7 +456,7 @@ class WeChatReader:
                     params = (after_local_id, limit)
                 rows = conn.execute(
                     f"SELECT {local_id_col}, {server_id_col}, {type_col}, {ts_col}, "
-                    f"{sender_id_col}, {is_sender_col}, {content_expr} "
+                    f"{sender_id_col}, {is_sender_col}, {content_expr}, {packed_col} "
                     f'FROM "{table}" {selection}', params,
                 ).fetchall()
 
@@ -461,6 +469,7 @@ class WeChatReader:
                     sender_id,
                     is_sender_flag,
                     content_hex,
+                    packed_info,
                 ) in rows:
                     sender = id_to_user.get(int(sender_id or 0), "")
                     if not sender:
@@ -482,6 +491,12 @@ class WeChatReader:
                         content_hex, is_hex=("message_content" in cols)
                     )
 
+                    image = (
+                        _IMAGE_NAME_RE.search(packed_info)
+                        if isinstance(packed_info, bytes)
+                        else None
+                    )
+
                     messages.append(
                         ChatMessage(
                             local_id=int(local_id or 0),
@@ -494,6 +509,7 @@ class WeChatReader:
                             timestamp=int(ts or 0),
                             is_from_me=is_from_me,
                             source_db=shard_path.name,
+                            image_name=image[0].decode() if image else None,
                         )
                     )
                 return messages

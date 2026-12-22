@@ -39,6 +39,7 @@ wechat-ai-hub/
 | --- | --- |
 | `GET /api/sessions` | 返回最近会话及完整的托管列表 `following_sessions`。每项含 `ai_following` 和 `handoff_mode`，可用 `?talker=会话标识` 查指定会话。 |
 | `GET /api/messages?talker=filehelper` | 返回最近消息，从旧到新排列。两个列表接口均支持 `limit`（1–200），会话默认 50 条，消息默认 30 条。 |
+| `GET /api/image/{image_id}?full=true` | 解密并返回一张聊天图片，`image_id` 取自消息列表。默认给缩略图，`full=true` 给大图，本机没有大图时退回缩略图并带 `X-Image-Exact: 0`。需要 `tickets/image_key.json`（`{"aes": "16 个字符", "xor": 0-255}`），缺少时网页显示「[图片]」。`wxgf` 格式的原图靠 `ffmpeg` 转换。 |
 | `GET /api/poll?since=版本号` | 版本已变就立即返回 `changed=true`。版本相同就等到有变化，空等 25 秒会返回原版本及 `changed=false`。 |
 | `POST /api/send` | JSON 传 `talker`、`content` 和客户端生成的 `cid`。网页先显示本地气泡，再按 `cid` 合并工单回执和消息列表。重试沿用原 `cid`。用同一 `cid` 更改收件人或正文会返回 409。 |
 | `POST /api/handoff` | JSON 传 `talker` 和 `mode`。「发1」用 `send1`，「不发1」用 `no_send1`，两者均开启 AI 跟进，分别表示需要发首句和等待对方来信。「切回人工」用 `manual` 结束跟进，返回 `ai_following=false` 和 `handoff_mode=null`。 |

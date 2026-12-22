@@ -78,6 +78,9 @@ class Message(BaseModel):
     emoji_md5: str | None = None
     emoji_width: int | None = None
     emoji_height: int | None = None
+    image_id: str | None = None
+    image_width: int | None = None
+    image_height: int | None = None
 
 
 class PollResult(BaseModel):

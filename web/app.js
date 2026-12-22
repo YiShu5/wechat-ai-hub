@@ -87,6 +87,14 @@ function bubble(message) {
     const h = message.emoji_width && message.emoji_height ? Math.round(w * message.emoji_height / message.emoji_width) : w;
     return `<div class="bubble sticker"><img src="/api/emoji/${escape(message.emoji_md5)}" width="${w}" height="${h}" loading="lazy" alt="${escape(message.content)}" onerror="this.replaceWith(document.createTextNode(this.alt))"></div>`;
   }
+  if (message.image_id) {
+    // 先按缩略图比例留好位置，图片加载时聊天记录不会跳动。
+    const width = message.image_width || 160;
+    const height = message.image_height || 160;
+    const scale = Math.min(220 / width, 260 / height);
+    const src = `/api/image/${escape(message.image_id)}`;
+    return `<button type="button" class="bubble photo" data-photo="${src}?full=true" aria-label="查看大图"><img src="${src}" width="${Math.round(width * scale)}" height="${Math.round(height * scale)}" loading="lazy" alt="[图片]" onerror="this.parentElement.disabled = true; this.replaceWith(document.createTextNode(this.alt))"></button>`;
+  }
   return `<div class="bubble">${escape(message.content || '[非文本消息]')}</div>`;
 }
 
@@ -430,7 +438,34 @@ thread.addEventListener('click', (event) => {
   if (message?.status === 'failed' && message.talker === activeTalker()) submitMessage(message);
   const decision = event.target.closest('[data-approve], [data-reject], [data-edit]');
   if (decision) decideDraft(decision);
+  const photo = event.target.closest('[data-photo]');
+  if (photo) openPhoto(photo.dataset.photo);
 });
+
+// 大图：点任意处或按 Esc 关闭。没有原图时服务端会给缩略图，这里说明原因。
+const viewer = $('#photo-viewer');
+async function openPhoto(src) {
+  const image = viewer.querySelector('img');
+  const note = viewer.querySelector('p');
+  image.hidden = true;
+  note.textContent = '正在打开…';
+  viewer.dataset.src = src;
+  viewer.showModal();
+  let url;
+  try {
+    const response = await fetch(src);
+    if (!response.ok) throw new Error(response.status);
+    url = URL.createObjectURL(await response.blob());
+    if (!viewer.open || viewer.dataset.src !== src) { URL.revokeObjectURL(url); return; }
+    if (image.src) URL.revokeObjectURL(image.src);
+    image.src = url;
+    image.hidden = false;
+    note.textContent = response.headers.get('X-Image-Exact') === '1' ? '' : '本机没有可用的原图，这是缩略图。在微信里点开一次原图后再看。';
+  } catch {
+    if (viewer.dataset.src === src) note.textContent = '图片打不开，请稍后再试。';
+  }
+}
+viewer.addEventListener('click', () => viewer.close());
 
 // 主人对 AI 草稿的决定。「同意发送」后才生成代发工单；「改一下」丢弃草稿并放进输入框由主人自己发。
 async function decideDraft(button) {

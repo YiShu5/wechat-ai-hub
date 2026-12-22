@@ -40,6 +40,7 @@ from src.server.models import (
 )
 from src.server.digest import DigestStore, parse_day, transcript
 from src.server.emoji import MD5, EmojiStore, media_type, parse_emoji
+from src.server.images import ImageStore, image_size, load_image_key
 from src.server.source import MockMessage, MockSource, open_source
 from src.server.store import CidConflict, Store
 
@@ -77,6 +78,7 @@ class Hub:
     clock: VersionClock
     agent: HandoffAgent
     emoji: EmojiStore
+    images: ImageStore
     digests: DigestStore
     writes: WeakValueDictionary[str, asyncio.Lock] = field(default_factory=WeakValueDictionary)
 
@@ -113,9 +115,12 @@ def create_app(
         with open_source(Path(keys_path), db_storage_dir, on_source_change) as source:
             path: str | Path = ":memory:"
             account = "mock"
+            images = ImageStore(None, None)
             if isinstance(source, WeChatReader):
                 path = Store.account_path(tickets_dir, source.db_storage_dir)
                 account = path.stem
+                images = ImageStore(source.db_storage_dir.parent / "msg" / "attach",
+                                    load_image_key(tickets_dir / "image_key.json"))
             with closing(Store(path)) as store:
                 reporter = Reporter((archive_dir or tickets_dir / "archives") / account)
                 agent = HandoffAgent(
@@ -125,7 +130,7 @@ def create_app(
                     sending_gate or SendingGate.from_env(),
                     reporter, clock.bump, source.record_self if isinstance(source, MockSource) else None,
                 )
-                hub = Hub(source, store, clock, agent, EmojiStore(tickets_dir / "media" / "emoji"),
+                hub = Hub(source, store, clock, agent, EmojiStore(tickets_dir / "media" / "emoji"), images,
                           DigestStore(tickets_dir / "digests" / account))
                 agent.start()
 
@@ -190,8 +195,10 @@ def create_app(
         rows = await run_in_threadpool(
             hub.source.get_recent_messages, talker, limit=limit, ascending=True
         )
+        # 查找附件要碰磁盘，放到线程里做。
+        references = await run_in_threadpool(lambda: [hub.images.reference(row) for row in rows])
         timeline: list[tuple[int, Message]] = []
-        for row in rows:
+        for row, image_id in zip(rows, references):
             # 真实快照只有秒精度，同秒时保留 Reader 顺序，并排在该秒的待发工单前。
             timestamp_ns = row.timestamp_ns if isinstance(row, MockMessage) else row.timestamp * 10**9
             message = Message.model_validate(row, from_attributes=True)
@@ -201,6 +208,13 @@ def create_app(
                 message = message.model_copy(update={
                     "content": f"[表情] {emoji.desc}" if emoji.desc else "[表情]",
                     "emoji_md5": emoji.md5, "emoji_width": emoji.width, "emoji_height": emoji.height,
+                })
+            elif row.msg_type & 0xFFFFFFFF == 3:
+                # 图片 XML 带着 CDN 地址和密钥，同样不下发。
+                width, height = image_size(row.content) or (None, None)
+                message = message.model_copy(update={
+                    "content": "[图片]", "image_id": image_id,
+                    "image_width": width, "image_height": height,
                 })
             timeline.append((timestamp_ns, message))
         tickets = await run_in_threadpool(hub.store.pending, talker, limit)
@@ -226,6 +240,17 @@ def create_app(
             raise HTTPException(404, "表情暂不可用")
         return Response(data, media_type=media_type(data),
                         headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+    @app.get("/api/image/{chat}/{month}/{name}")
+    async def image(chat: str, month: str, name: str, full: bool = False) -> Response:
+        found = await run_in_threadpool(hub.images.get, chat, month, name, full)
+        if found is None:
+            raise HTTPException(404, "图片暂不可用")
+        data, exact = found
+        # 退回的那一档不能缓存：之后在微信里点开原图，网页就该换成大图。
+        cache = "private, max-age=31536000, immutable" if exact else "no-store"
+        return Response(data, media_type=media_type(data),
+                        headers={"Cache-Control": cache, "X-Image-Exact": str(int(exact))})
 
     @app.get("/api/poll")
     async def poll(since: Annotated[int, Query(ge=0)]) -> PollResult:
