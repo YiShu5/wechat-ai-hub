@@ -77,6 +77,18 @@ wechat-ai-hub/
 
 演练、拦截和未确认都是终态。重复提交相同 `cid` 只会读取已有回执。
 
+### 用 Linux 微信容器代发（测试账号）
+
+Linux 微信的按钮、标题和输入框可以直接从控件树读取，不需要截图识字，也不占用本机键鼠。容器用 [weixin-runtime](https://github.com/ninehills/weixin-runtime)，端口只映射到 `127.0.0.1:3000`，并加 `--cap-add SYS_PTRACE` 以便提取测试账号的数据库密钥。同一个账号很可能不能同时登录 Mac 和 Linux 微信，请用测试账号。
+
+```bash
+tools/linux_keys.sh                                               # 登录后提取密钥，存到 tickets/linux/keys.json
+uv run --locked python -m src.server --linux                      # 测试账号的协作台，127.0.0.1:8001
+uv run --locked python -m src.rpa --linux --execute --watch       # 常驻代发
+```
+
+密钥、工单和日志都在 `tickets/linux/`，与主号分开。目前只发文件传输助手和 `--test-session` 指定的会话，只支持单行文字，收件人必须出现在左侧会话列表里。送达仍以消息库里出现新记录为准。
+
 ### AI 托管与交班
 
 点「发1」后，AI 会起草首句；点「不发1」后，AI 等到对方发来文字消息才起草。每次提交都先清理 Markdown、编号和重复语气词，再按字数等待。提交前会重读微信快照。对方询问转账、收款、改地址、套话或 AI 身份，命中本地规则就停止托管，把原话留在「等您定的事」。
